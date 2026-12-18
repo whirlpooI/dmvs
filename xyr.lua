@@ -523,7 +523,7 @@ end
 if not Session.Active or Session.Closing then return end
 
 local Window = Library:CreateWindow({
-	Title = "NEXVYRHUB | DUELS [v4.0]",
+	Title = "NEXVYRHUB | DUELS [v4.1]",
 	Author = "By 7.dui🇲🇽",
 	Style = "Pegasus",
 	Animations = false,
@@ -4332,6 +4332,7 @@ do
 	clParamsCuchillo.FilterType = Enum.RaycastFilterType.Exclude
 	local remotoMatar
 	local ultimoGolpeCuchillo = 0
+	local ultimoEscaneoGC = -math.huge
 
 	function KnifeSK.esCuch(tool)
 		if not (tool and tool:IsA("Tool")) then
@@ -4343,25 +4344,22 @@ do
 		return tool:FindFirstChild("Slash") ~= nil or tool:FindFirstChild("SlashStart") ~= nil
 	end
 
-	function KnifeSK.matar(pt)
-		task.wait(0.1)
-		if os.clock() - ultimoGolpeCuchillo < 0.25 then
+	local escaneando = false
+	function KnifeSK.preparar()
+		if escaneando or (remotoMatar and remotoMatar.Parent) then
 			return
 		end
-		if not (pt and pt.Parent) then
+		if not (getgc and debug and debug.getconstants and debug.getupvalues) then
 			return
 		end
-		local pl = Players:GetPlayerFromCharacter(pt.Parent)
-		local hum = pt.Parent:FindFirstChildOfClass("Humanoid")
-		if not (pl and pl ~= player and hum and hum.Health > 0) then
-			return
-		end
-		if not (remotoMatar and remotoMatar.Parent) and KnifeSK.capturado and KnifeSK.capturado.Parent then
-			remotoMatar = KnifeSK.capturado
-		end
-		if not (remotoMatar and remotoMatar.Parent) and getgc and debug and debug.getconstants and debug.getupvalues then
+
+		escaneando = true
+		ultimoEscaneoGC = os.clock()
+		task.spawn(function()
 			pcall(function()
-				for _, f in ipairs(getgc(true)) do
+				local lista = getgc(true)
+				for i = 1, #lista do
+					local f = lista[i]
 					if type(f) == "function" and not (isexecutorclosure and isexecutorclosure(f)) then
 						local okc, consts = pcall(debug.getconstants, f)
 						if okc and type(consts) == "table" then
@@ -4386,8 +4384,33 @@ do
 							end
 						end
 					end
+					if i % 250 == 0 then
+						task.wait()
+					end
 				end
 			end)
+			escaneando = false
+		end)
+	end
+
+	function KnifeSK.matar(pt)
+		task.wait(0.1)
+		if os.clock() - ultimoGolpeCuchillo < 0.25 then
+			return
+		end
+		if not (pt and pt.Parent) then
+			return
+		end
+		local pl = Players:GetPlayerFromCharacter(pt.Parent)
+		local hum = pt.Parent:FindFirstChildOfClass("Humanoid")
+		if not (pl and pl ~= player and hum and hum.Health > 0) then
+			return
+		end
+		if not (remotoMatar and remotoMatar.Parent) and KnifeSK.capturado and KnifeSK.capturado.Parent then
+			remotoMatar = KnifeSK.capturado
+		end
+		if not (remotoMatar and remotoMatar.Parent) and os.clock() - ultimoEscaneoGC > 15 then
+			KnifeSK.preparar()
 		end
 		if not (remotoMatar and remotoMatar.Parent) then
 			pcall(function()
@@ -4422,6 +4445,8 @@ do
 			return nil
 		end
 		local mejorVisible, dv, mejorAny, da = nil, math.huge, nil, math.huge
+		local origenCam = cam.CFrame.Position
+		clParamsCuchillo.FilterDescendantsInstances = { ch }
 		for _, pl in ipairs(Session.Players()) do
 			if pl ~= player and esEnemigoValido(pl) then
 				local m = pl.Character
@@ -4433,8 +4458,8 @@ do
 						mejorAny, da = parte, d
 					end
 					if d < dv then
-						clParamsCuchillo.FilterDescendantsInstances = { ch, m }
-						if not workspace:Raycast(cam.CFrame.Position, parte.Position - cam.CFrame.Position, clParamsCuchillo) then
+						local golpe = workspace:Raycast(origenCam, parte.Position - origenCam, clParamsCuchillo)
+						if not golpe or golpe.Instance:IsDescendantOf(m) then
 							mejorVisible, dv = parte, d
 						end
 					end
@@ -4454,6 +4479,9 @@ do
 		Callback = function(Value)
 			KnifeSK.on = Value == true
 			KnifeSK.cache, KnifeSK.t = nil, 0
+			if KnifeSK.on then
+				KnifeSK.preparar()
+			end
 			if nexvyrUpdateTargetFeatures then
 				nexvyrUpdateTargetFeatures()
 			end
@@ -4548,8 +4576,12 @@ do
 		getgenv().NexvyrTargetPart = nexvyrSelectedAimTarget()
 	end
 
+	local function nexvyrNeedsIndexHook()
+		return autoShootEnabled or autoShootAgresivoEnabled or silentAimManualEnabled
+	end
+
 	local function nexvyrGetAimPoint()
-		if not nexvyrHooks.Enabled or not nexvyrAimActive() or estaEnLobby() then
+		if not nexvyrHooks.Enabled or not nexvyrNeedsIndexHook() then
 			return nil
 		end
 
@@ -4560,6 +4592,10 @@ do
 
 		local equipped = char:FindFirstChildOfClass("Tool")
 		if not (esPistola(equipped) or (autoShootAgresivoEnabled and equipped and not esCuchillo(equipped))) then
+			return nil
+		end
+
+		if estaEnLobby() then
 			return nil
 		end
 
@@ -4652,7 +4688,7 @@ do
 	local function nexvyrInstallHooks()
 		if nexvyrHooks.Metatable then
 			local mt = nexvyrHooks.Metatable
-			local active = mt.__index == nexvyrHooks.IndexHook
+			local active = mt.__index == nexvyrHooks.IndexHook or (nexvyrHooks.NamecallHook ~= nil and mt.__namecall == nexvyrHooks.NamecallHook)
 			nexvyrHooks.Enabled = active
 			return active
 		end
@@ -4688,8 +4724,9 @@ do
 			return originalIndex[key]
 		end
 
+		local originalIsFunction = type(originalIndex) == "function"
 		local indexHook = function(self, key)
-			if nexvyrHooks.Enabled and self == nexvyrMouse and (key == "Hit" or key == "Target" or key == "UnitRay" or (nexvyrIsMadium and key == "TargetSurface")) and (nexvyrIsMadium or type(checkcaller) ~= "function" or not checkcaller()) then
+			if self == nexvyrMouse and nexvyrHooks.Enabled and (key == "Hit" or key == "Target" or key == "UnitRay" or (nexvyrIsMadium and key == "TargetSurface")) and (nexvyrIsMadium or type(checkcaller) ~= "function" or not checkcaller()) then
 				local ok, point, target = pcall(nexvyrGetAimPoint)
 				if ok and point and target then
 					if key == "Target" then
@@ -4728,22 +4765,49 @@ do
 				end
 			end
 
-			return originalLookup(self, key)
+			if originalIsFunction then
+				return originalIndex(self, key)
+			end
+
+			return originalIndex[key]
 		end
 
 		local namecallHook
 		if not nexvyrIsMadium and type(originalNamecall) == "function" and type(getnamecallmethod) == "function" and type(checkcaller) == "function" then
+			local KNIFE_KILL_ID = "bb15e94b-1af0-48fe-be2b-b2f9e007565a"
+			local KNIFE_SWING_ID = "959d5e90-231d-4f6e-8861-050e2c22b938"
+			local WORKSPACE_METHODS = {
+				Raycast = true,
+				FindPartOnRay = true,
+				FindPartOnRayWithIgnoreList = true,
+				FindPartOnRayWithWhitelist = true,
+			}
+
 			namecallHook = function(self, ...)
-				if not nexvyrHooks.Enabled or checkcaller() then
+				if not nexvyrHooks.Enabled then
 					return originalNamecall(self, ...)
 				end
 
-				if KnifeSK.on and self ~= workspace and typeof(self) == "Instance" and getnamecallmethod() == "FireServer" then
+				local method = getnamecallmethod()
+				if method == "FireServer" then
+					if not KnifeSK.on or self == workspace then
+						return originalNamecall(self, ...)
+					end
+
+					local first = ...
+					if first ~= KNIFE_KILL_ID and first ~= KNIFE_SWING_ID then
+						return originalNamecall(self, ...)
+					end
+
+					if checkcaller() then
+						return originalNamecall(self, ...)
+					end
+
 					local a = table.pack(...)
-					if a[1] == "bb15e94b-1af0-48fe-be2b-b2f9e007565a" then
+					if a[1] == KNIFE_KILL_ID then
 						KnifeSK.capturado = self
 					end
-					if a[1] == "959d5e90-231d-4f6e-8861-050e2c22b938" and typeof(a[2]) == "CFrame" and typeof(a[3]) == "Vector3" then
+					if a[1] == KNIFE_SWING_ID and typeof(a[2]) == "CFrame" and typeof(a[3]) == "Vector3" then
 						nexvyrHooks.ResolvingRay = true
 						local okp, pt = pcall(KnifeSK.pick)
 						nexvyrHooks.ResolvingRay = false
@@ -4758,61 +4822,72 @@ do
 						end
 						return
 					end
+
+					return originalNamecall(self, ...)
 				end
 
-				if self == workspace and not nexvyrHooks.ResolvingRay then
-					local method = getnamecallmethod()
-					if KnifeSK.on and method == "FindPartOnRayWithIgnoreList" then
-						local ray = (...)
-						if typeof(ray) == "Ray" and math.abs(ray.Direction.Magnitude - 1000) < 1 then
-							local eq = player.Character and player.Character:FindFirstChildOfClass("Tool")
-							if eq and KnifeSK.esCuch(eq) then
-								nexvyrHooks.ResolvingRay = true
-								local okp, pt = pcall(KnifeSK.pick)
-								nexvyrHooks.ResolvingRay = false
-								if okp and pt and pt.Parent then
-									local hrp = pt.Parent:FindFirstChild("HumanoidRootPart") or pt
-									local visible = pt
-									if visible.Transparency >= 1 then
-										visible = pt.Parent:FindFirstChild("UpperTorso") or pt.Parent:FindFirstChild("Torso") or pt.Parent:FindFirstChild("Head") or pt
-									end
-									if visible.Transparency < 1 then
-										return visible, hrp.Position, Vector3.new(0, 1, 0), visible.Material
-									end
+				if self ~= workspace or nexvyrHooks.ResolvingRay or not WORKSPACE_METHODS[method] then
+					return originalNamecall(self, ...)
+				end
+
+				if checkcaller() then
+					return originalNamecall(self, ...)
+				end
+
+				if KnifeSK.on and method == "FindPartOnRayWithIgnoreList" then
+					local ray = (...)
+					if typeof(ray) == "Ray" and math.abs(ray.Direction.Magnitude - 1000) < 1 then
+						local eq = player.Character and player.Character:FindFirstChildOfClass("Tool")
+						if eq and KnifeSK.esCuch(eq) then
+							nexvyrHooks.ResolvingRay = true
+							local okp, pt = pcall(KnifeSK.pick)
+							nexvyrHooks.ResolvingRay = false
+							if okp and pt and pt.Parent then
+								local hrp = pt.Parent:FindFirstChild("HumanoidRootPart") or pt
+								local visible = pt
+								if visible.Transparency >= 1 then
+									visible = pt.Parent:FindFirstChild("UpperTorso") or pt.Parent:FindFirstChild("Torso") or pt.Parent:FindFirstChild("Head") or pt
+								end
+								if visible.Transparency < 1 then
+									return visible, hrp.Position, Vector3.new(0, 1, 0), visible.Material
 								end
 							end
 						end
 					end
-					local direct = method and nexvyrDirectCalls[method]
-					if direct then
-						local args = table.pack(...)
-						local origin, length
-						if method == "Raycast" then
-							if typeof(args[1]) == "Vector3" and typeof(args[2]) == "Vector3" then
-								origin, length = args[1], args[2].Magnitude
-							end
-						elseif typeof(args[1]) == "Ray" then
-							origin, length = args[1].Origin, args[1].Direction.Magnitude
-						end
+				end
 
-						if origin and length and length >= 50 and nexvyrLikelyWeaponOrigin(origin) then
-							nexvyrHooks.ResolvingRay = true
-							local success, point = pcall(nexvyrGetAimPoint)
-							nexvyrHooks.ResolvingRay = false
-							if success and point then
-								local toward = point - origin
-								if toward.Magnitude > 0.001 then
-									if method == "Raycast" then
-										args[2] = toward.Unit * length
-									else
-										args[1] = Ray.new(origin, toward.Unit * length)
-									end
+				local direct = nexvyrDirectCalls[method]
+				if direct then
+					local a1, a2 = ...
+					local origin, length
+					if method == "Raycast" then
+						if typeof(a1) == "Vector3" and typeof(a2) == "Vector3" then
+							origin, length = a1, a2.Magnitude
+						end
+					elseif typeof(a1) == "Ray" then
+						origin, length = a1.Origin, a1.Direction.Magnitude
+					end
+
+					if origin and length and length >= 50 and nexvyrNeedsIndexHook() and nexvyrLikelyWeaponOrigin(origin) then
+						local args = table.pack(...)
+						nexvyrHooks.ResolvingRay = true
+						local success, point = pcall(nexvyrGetAimPoint)
+						nexvyrHooks.ResolvingRay = false
+						if success and point then
+							local toward = point - origin
+							if toward.Magnitude > 0.001 then
+								if method == "Raycast" then
+									args[2] = toward.Unit * length
+								else
+									args[1] = Ray.new(origin, toward.Unit * length)
 								end
 							end
 						end
 
 						return direct(self, table.unpack(args, 1, args.n))
 					end
+
+					return direct(self, ...)
 				end
 
 				return originalNamecall(self, ...)
@@ -4823,8 +4898,11 @@ do
 			return false
 		end
 
+		local useIndex = nexvyrIsMadium or namecallHook == nil or nexvyrNeedsIndexHook()
 		local installed = pcall(function()
-			mt.__index = indexHook
+			if useIndex then
+				mt.__index = indexHook
+			end
 			if namecallHook then
 				mt.__namecall = namecallHook
 			end
@@ -4856,9 +4934,37 @@ do
 		return true
 	end
 
+	local function nexvyrSyncIndexHook()
+		local mt = nexvyrHooks.Metatable
+		if not mt or not nexvyrHooks.IndexHook or type(setreadonly) ~= "function" then
+			return
+		end
+
+		local want = nexvyrIsMadium or nexvyrHooks.NamecallHook == nil or nexvyrNeedsIndexHook()
+		local have = mt.__index == nexvyrHooks.IndexHook
+		if want == have then
+			return
+		end
+
+		if want and mt.__index ~= nexvyrHooks.OriginalIndex then
+			return
+		end
+
+		if not pcall(setreadonly, mt, false) then
+			return
+		end
+
+		pcall(function()
+			mt.__index = want and nexvyrHooks.IndexHook or nexvyrHooks.OriginalIndex
+		end)
+
+		pcall(setreadonly, mt, nexvyrHooks.WasReadonly)
+	end
+
 	local function nexvyrUpdateHook()
 		if nexvyrAimActive() then
 			nexvyrInstallHooks()
+			nexvyrSyncIndexHook()
 		else
 			nexvyrAimTargets.Auto = nil
 			nexvyrAimTargets.Silent = nil
@@ -5532,7 +5638,7 @@ do
 end
 
 do
-	local KILLALL_MOVE_SPEED = 39.9
+	local KILLALL_MOVE_SPEED = 38.9
 	local KILLALL_APPROACH_DISTANCE = 1.2
 	local KILLALL_APPROACH_TOLERANCE = 0.6
 	local KILLALL_SWING_INTERVAL = 0.5
@@ -5547,7 +5653,7 @@ do
 	local KILLALL_HIDE_DEPTH = 6
 	local KILLALL_HIDE_DURATION = 0.5
 	local KILLALL_KNIFE_RANGE_Y = 7.5
-	local KILLALL_JITTER_AMPLITUDE = 0.3
+	local KILLALL_JITTER_AMPLITUDE = 0.012
 	local KILLALL_JITTER_SWITCH_MIN = 0.08
 	local KILLALL_JITTER_SWITCH_MAX = 0.16
 	local KILLALL_JITTER_LERP_SPEED = 25
@@ -5563,7 +5669,8 @@ do
 	local KILLALL_BOB_SPEED = 20
 	local KILLALL_BOB_UP = 2.5
 	local KILLALL_BOB_DOWN = 1.5
-	local KILLALL_STEP = 1 / 250
+	local KILLALL_STEP = 1 / 20
+	local KILLALL_MAX_DT = KILLALL_STEP
 	local KillAll = {}
 	KillAll.__index = KillAll
 	function KillAll.new()
@@ -5607,6 +5714,14 @@ do
 		if not char then
 			return
 		end
+
+		local nowC = os.clock()
+		if self.collisionChar == char and nowC - (self.collisionT or 0) < KILLALL_STEP then
+			return
+		end
+
+		self.collisionChar = char
+		self.collisionT = nowC
 
 		for _, part in ipairs(char:GetDescendants()) do
 			if part:IsA("BasePart") and part.CanCollide then
@@ -5915,7 +6030,7 @@ do
 	end
 
 	KillAll.AuraRange = 90
-	KillAll.AuraTick = 0.03
+	KillAll.AuraTick = 0.05
 	KillAll.AuraParts = { "HumanoidRootPart", "Head", "UpperTorso", "Torso", "LowerTorso" }
 
 	function KillAll:GetAuraHandle()
@@ -5997,8 +6112,8 @@ do
 		local actualPos = myRoot.Position
 		local diff = (actualPos - desiredPos).Magnitude
 		if diff <= KILLALL_VALIDATION_TOLERANCE then
-			self.validFrames = self.validFrames + 1
-			if self.validFrames >= KILLALL_VALIDATION_FRAMES then
+			self.validFrames = self.validFrames + (self.lastDt or KILLALL_STEP)
+			if self.validFrames >= KILLALL_VALIDATION_FRAMES * KILLALL_STEP then
 				self.killActivated = true
 				self.swingAccumulator = KILLALL_SWING_INTERVAL
 				return true
@@ -6210,6 +6325,7 @@ do
 	end
 
 	function KillAll:Update(dt)
+		self.lastDt = dt or KILLALL_STEP
 		if not self:IsInMatch() then
 			self:ResetState()
 			self.currentTarget = nil
@@ -6427,18 +6543,17 @@ do
 			self.safePosition = nil
 		end
 
-		local killAcc = 0
 		self.connections:Add(Session.Connect(RunService.Stepped, function(_, dt)
 			if not self.running then
 				return
 			end
 
-			killAcc = math.min(killAcc + dt, 0.1)
-			local n = 0
-			while killAcc >= KILLALL_STEP and n < 26 do
-				killAcc -= KILLALL_STEP
-				n += 1
-				self:Update(KILLALL_STEP)
+			if dt > KILLALL_MAX_DT then
+				dt = KILLALL_MAX_DT
+			end
+
+			if dt > 0 then
+				self:Update(dt)
 			end
 		end))
 
