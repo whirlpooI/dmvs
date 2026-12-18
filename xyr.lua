@@ -6,159 +6,162 @@ local HttpService = game:GetService("HttpService")
 local workspace = game:GetService("Workspace")
 local SoundService = game:GetService("SoundService")
 local player = Players.LocalPlayer
+
 while not player do
 	task.wait()
 	player = Players.LocalPlayer
 end
 
-
 local ConnectionManager = {}
 ConnectionManager.__index = ConnectionManager
 
 function ConnectionManager.new()
-    return setmetatable({ Items = {} }, ConnectionManager)
+	return setmetatable({ Items = {} }, ConnectionManager)
 end
 
 function ConnectionManager:Add(item)
-    self.Items[#self.Items + 1] = item
-    return item
+	self.Items[#self.Items + 1] = item
+	return item
 end
 
 function ConnectionManager.Release(item)
-    local kind = typeof(item)
-    if kind == "RBXScriptConnection" then
-        pcall(function() item:Disconnect() end)
-    elseif kind == "Instance" then
-        pcall(function() item:Destroy() end)
-    elseif kind == "thread" then
-        if item ~= coroutine.running() and coroutine.status(item) ~= "dead" then
-            pcall(task.cancel, item)
-        end
-    elseif kind == "function" then
-        pcall(item)
-    end
+	local kind = typeof(item)
+	if kind == "RBXScriptConnection" then
+		pcall(function() item:Disconnect() end)
+	elseif kind == "Instance" then
+		pcall(function() item:Destroy() end)
+	elseif kind == "thread" then
+		if item ~= coroutine.running() and coroutine.status(item) ~= "dead" then
+			pcall(task.cancel, item)
+		end
+	elseif kind == "function" then
+		pcall(item)
+	end
 end
 
 function ConnectionManager.CleanupList(list)
-    if not list then return end
-    for i = #list, 1, -1 do
-        local item = list[i]
-        list[i] = nil
-        ConnectionManager.Release(item)
-    end
+	if not list then return end
+	for i = #list, 1, -1 do
+		local item = list[i]
+		list[i] = nil
+		ConnectionManager.Release(item)
+	end
 end
 
 function ConnectionManager:Cleanup()
-    ConnectionManager.CleanupList(self.Items)
+	ConnectionManager.CleanupList(self.Items)
 end
 
 ConnectionManager.List = {
-    Add = function(list, item) list[#list + 1] = item; return item end,
-    Cleanup = ConnectionManager.CleanupList,
+	Add = function(list, item) list[#list + 1] = item; return item end,
+	Cleanup = ConnectionManager.CleanupList,
 }
+
 function ConnectionManager.newList(items)
-    return setmetatable(items or {}, { __index = ConnectionManager.List })
+	return setmetatable(items or {}, { __index = ConnectionManager.List })
 end
 
 local Session = {
-    Active = true,
-    Closing = false,
-    Connections = {},
-    Instances = setmetatable({}, { __mode = "k" }),
-    Roots = {},
-    Threads = {},
-    RenderBindings = {},
-    Cleanups = ConnectionManager.new(),
-    PlayerList = {},
-    PlayerDirty = true,
-    PlayerRefresh = -math.huge,
+	Active = true,
+	Closing = false,
+	Connections = {},
+	Instances = setmetatable({}, { __mode = "k" }),
+	Roots = {},
+	Threads = {},
+	RenderBindings = {},
+	Cleanups = ConnectionManager.new(),
+	PlayerList = {},
+	PlayerDirty = true,
+	PlayerRefresh = -math.huge,
 }
 
 local env = getgenv()
 local previousSession = env.__NexvyrRuntimeSession
+
 if type(previousSession) == "table" and type(previousSession.Cleanup) == "function" then
-    local okCleanup, cleanupError = pcall(previousSession.Cleanup)
-    if not okCleanup then
-        warn("[Nexvyr] No se pudo cerrar la sesión anterior: " .. tostring(cleanupError))
-        return
-    end
-    local deadline = os.clock() + 15
-    while previousSession.Closing and previousSession.Active and os.clock() < deadline do task.wait() end
-    if previousSession.Active then
-        warn("[Nexvyr] La sesión anterior aún no ha terminado de cerrarse")
-        return
-    end
+	local okCleanup, cleanupError = pcall(previousSession.Cleanup)
+	if not okCleanup then
+		warn("[Nexvyr] No se pudo cerrar la sesión anterior: " .. tostring(cleanupError))
+		return
+	end
+	local deadline = os.clock() + 15
+	while previousSession.Closing and previousSession.Active and os.clock() < deadline do task.wait() end
+	if previousSession.Active then
+		warn("[Nexvyr] La sesión anterior aún no ha terminado de cerrarse")
+		return
+	end
 end
+
 env.__NexvyrRuntimeSession = Session
 
 function Session.Track(instance)
-    if not Session.Active then
-        ConnectionManager.Release(instance)
-        return instance
-    end
-    Session.Instances[instance] = true
-    if instance:IsA("ScreenGui") or instance:IsA("Sound") then
-        Session.Roots[instance] = true
-    end
-    return instance
+	if not Session.Active then
+		ConnectionManager.Release(instance)
+		return instance
+	end
+	Session.Instances[instance] = true
+	if instance:IsA("ScreenGui") or instance:IsA("Sound") then
+		Session.Roots[instance] = true
+	end
+	return instance
 end
 
 function Session.New(className, parent)
-    return Session.Track(Instance.new(className, parent))
+	return Session.Track(Instance.new(className, parent))
 end
 
 function Session.Prune()
-    for connection in pairs(Session.Connections) do
-        if not connection.Connected then Session.Connections[connection] = nil end
-    end
-    for thread in pairs(Session.Threads) do
-        if coroutine.status(thread) == "dead" then Session.Threads[thread] = nil end
-    end
+	for connection in pairs(Session.Connections) do
+		if not connection.Connected then Session.Connections[connection] = nil end
+	end
+	for thread in pairs(Session.Threads) do
+		if coroutine.status(thread) == "dead" then Session.Threads[thread] = nil end
+	end
 end
 
 function Session.Run(callback, ...)
-    if not Session.Active or Session.Closing then return end
-    local thread = coroutine.running()
-    local alreadyTracked = Session.Threads[thread]
-    Session.Threads[thread] = true
-    local result = table.pack(pcall(callback, ...))
-    if not alreadyTracked then Session.Threads[thread] = nil end
-    if not result[1] then error(result[2], 0) end
-    return table.unpack(result, 2, result.n)
+	if not Session.Active or Session.Closing then return end
+	local thread = coroutine.running()
+	local alreadyTracked = Session.Threads[thread]
+	Session.Threads[thread] = true
+	local result = table.pack(pcall(callback, ...))
+	if not alreadyTracked then Session.Threads[thread] = nil end
+	if not result[1] then error(result[2], 0) end
+	return table.unpack(result, 2, result.n)
 end
 
 function Session.Connect(signal, callback)
-    local connection = signal:Connect(function(...)
-        return Session.Run(callback, ...)
-    end)
-    if not Session.Active or Session.Closing then
-        connection:Disconnect()
-    else
-        Session.Connections[connection] = true
-    end
-    return connection
+	local connection = signal:Connect(function(...)
+		return Session.Run(callback, ...)
+	end)
+	if not Session.Active or Session.Closing then
+		connection:Disconnect()
+	else
+		Session.Connections[connection] = true
+	end
+	return connection
 end
 
 function Session.Schedule(method, duration, callback, ...)
-    if not Session.Active or Session.Closing then return nil end
-    local args = table.pack(...)
-    local function run()
-        local thread = coroutine.running()
-        Session.Threads[thread] = true
-        local ok, err = pcall(function()
-            if Session.Active and not Session.Closing then callback(table.unpack(args, 1, args.n)) end
-        end)
-        Session.Threads[thread] = nil
-        if not ok then error(err, 0) end
-    end
-    local thread
-    if duration ~= nil then
-        thread = method(duration, run)
-    else
-        thread = method(run)
-    end
-    if thread and coroutine.status(thread) ~= "dead" then Session.Threads[thread] = true end
-    return thread
+	if not Session.Active or Session.Closing then return nil end
+	local args = table.pack(...)
+	local function run()
+		local thread = coroutine.running()
+		Session.Threads[thread] = true
+		local ok, err = pcall(function()
+			if Session.Active and not Session.Closing then callback(table.unpack(args, 1, args.n)) end
+		end)
+		Session.Threads[thread] = nil
+		if not ok then error(err, 0) end
+	end
+	local thread
+	if duration ~= nil then
+		thread = method(duration, run)
+	else
+		thread = method(run)
+	end
+	if thread and coroutine.status(thread) ~= "dead" then Session.Threads[thread] = true end
+	return thread
 end
 
 function Session.Spawn(callback, ...) return Session.Schedule(task.spawn, nil, callback, ...) end
@@ -166,41 +169,42 @@ function Session.Defer(callback, ...) return Session.Schedule(task.defer, nil, c
 function Session.Delay(duration, callback, ...) return Session.Schedule(task.delay, duration, callback, ...) end
 
 function Session.Bind(name, priority, callback)
-    if not Session.Active or Session.Closing then return end
-    RunService:BindToRenderStep(name, priority, function(...)
-        if Session.Active and not Session.Closing then callback(...) end
-    end)
-    Session.RenderBindings[name] = true
+	if not Session.Active or Session.Closing then return end
+	RunService:BindToRenderStep(name, priority, function(...)
+		if Session.Active and not Session.Closing then callback(...) end
+	end)
+	Session.RenderBindings[name] = true
 end
 
 function Session.Unbind(name)
-    Session.RenderBindings[name] = nil
-    RunService:UnbindFromRenderStep(name)
+	Session.RenderBindings[name] = nil
+	RunService:UnbindFromRenderStep(name)
 end
 
 function Session.Players()
-    local now = os.clock()
-    if Session.PlayerDirty or now - Session.PlayerRefresh >= 1 then
-        Session.PlayerList = Players:GetPlayers()
-        Session.PlayerDirty = false
-        Session.PlayerRefresh = now
-    end
-    return Session.PlayerList
+	local now = os.clock()
+	if Session.PlayerDirty or now - Session.PlayerRefresh >= 1 then
+		Session.PlayerList = Players:GetPlayers()
+		Session.PlayerDirty = false
+		Session.PlayerRefresh = now
+	end
+	return Session.PlayerList
 end
 
 function Session.InvalidatePlayers()
-    Session.PlayerDirty = true
+	Session.PlayerDirty = true
 end
 
 Session.Connect(Players.PlayerAdded, Session.InvalidatePlayers)
+
 Session.Connect(Players.PlayerRemoving, function(other)
-    local list = {}
-    for _, current in ipairs(Session.Players()) do
-        if current ~= other then list[#list + 1] = current end
-    end
-    Session.PlayerList = list
-    Session.PlayerDirty = false
-    Session.PlayerRefresh = os.clock()
+	local list = {}
+	for _, current in ipairs(Session.Players()) do
+		if current ~= other then list[#list + 1] = current end
+	end
+	Session.PlayerList = list
+	Session.PlayerDirty = false
+	Session.PlayerRefresh = os.clock()
 end)
 
 local function httpGet(url)
@@ -225,7 +229,6 @@ local function httpGet(url)
 	return nil
 end
 
-
 local camera = workspace.CurrentCamera
 local autoShootEnabled = false
 local autoShootAgresivoEnabled = false
@@ -246,6 +249,7 @@ local InvisibilityActive = false
 local animacionActualActiva = nil
 local misAnimacionesOriginales = nil
 local UIElements = {}
+
 local Persist = {
 	Items = {},
 	Order = {},
@@ -256,9 +260,9 @@ local Persist = {
 	Start = os.clock()
 }
 
-
 Persist.Folder = "NexvyrHub_Configs_WindUI"
 Persist.File = Persist.Folder .. "/autoload.json"
+
 pcall(function()
 	if isfolder and makefolder and not isfolder(Persist.Folder) then
 		makefolder(Persist.Folder)
@@ -272,7 +276,6 @@ pcall(function()
 	end
 end)
 
-
 Persist.AutoSave = not (type(Persist.Data) == "table" and Persist.Data.AutoSave == false)
 Persist.Base = tonumber(Persist.Data and Persist.Data.TotalSeconds) or 0
 Persist.Start = os.clock()
@@ -284,44 +287,41 @@ Persist.TimeInterval = 60
 Persist.Debounce = 0.75
 
 function Persist.MarkDirty()
-    if not Persist.Loading and not Session.Closing then
-        Persist.Dirty = true
-        Persist.Revision += 1
-        Persist.DirtyAt = os.clock()
-    end
+	if not Persist.Loading and not Session.Closing then
+		Persist.Dirty = true
+		Persist.Revision += 1
+		Persist.DirtyAt = os.clock()
+	end
 end
-
 
 function Persist.Total()
 	return Persist.Base + (os.clock() - Persist.Start)
 end
 
-
 function Persist.Save(force, timeOnly)
-    if not Persist.Ready or Persist.Loading or not writefile then return false end
-    if not force and not Persist.Dirty and not timeOnly then return false end
-    local revision = Persist.Revision
-    local values = (type(Persist.Data) == "table" and type(Persist.Data.Values) == "table") and Persist.Data.Values or {}
-    if Persist.AutoSave and (Persist.Dirty or (force and not timeOnly)) then
-        local nextValues = table.clone(values)
-        for key, item in pairs(Persist.Items) do
-            local okGet, value = pcall(item.Get)
-            if okGet then nextValues[key] = value end
-        end
-        values = nextValues
-    end
-    local data = { TotalSeconds = Persist.Total(), AutoSave = Persist.AutoSave, Values = values }
-    local okEncode, encoded = pcall(HttpService.JSONEncode, HttpService, data)
-    if not okEncode then return false end
-    local okWrite = pcall(writefile, Persist.File, encoded)
-    if not okWrite then return false end
-    local okSnapshot, snapshot = pcall(HttpService.JSONDecode, HttpService, encoded)
-    Persist.Data = okSnapshot and snapshot or data
-    Persist.Dirty = Persist.Revision ~= revision
-    Persist.LastWrite = os.clock()
-    return true
+	if not Persist.Ready or Persist.Loading or not writefile then return false end
+	if not force and not Persist.Dirty and not timeOnly then return false end
+	local revision = Persist.Revision
+	local values = (type(Persist.Data) == "table" and type(Persist.Data.Values) == "table") and Persist.Data.Values or {}
+	if Persist.AutoSave and (Persist.Dirty or (force and not timeOnly)) then
+		local nextValues = table.clone(values)
+		for key, item in pairs(Persist.Items) do
+			local okGet, value = pcall(item.Get)
+			if okGet then nextValues[key] = value end
+		end
+		values = nextValues
+	end
+	local data = { TotalSeconds = Persist.Total(), AutoSave = Persist.AutoSave, Values = values }
+	local okEncode, encoded = pcall(HttpService.JSONEncode, HttpService, data)
+	if not okEncode then return false end
+	local okWrite = pcall(writefile, Persist.File, encoded)
+	if not okWrite then return false end
+	local okSnapshot, snapshot = pcall(HttpService.JSONDecode, HttpService, encoded)
+	Persist.Data = okSnapshot and snapshot or data
+	Persist.Dirty = Persist.Revision ~= revision
+	Persist.LastWrite = os.clock()
+	return true
 end
-
 
 local function persist(key, get, set)
 	if not Persist.Items[key] then
@@ -329,11 +329,10 @@ local function persist(key, get, set)
 	end
 
 	Persist.Items[key] = { Get = get, Set = function(value)
-        set(value)
-        Persist.MarkDirty()
-    end }
+			set(value)
+			Persist.MarkDirty()
+		end }
 end
-
 
 local function persistToggle(key, element, get)
 	persist(key, get, function(v)
@@ -343,7 +342,6 @@ local function persistToggle(key, element, get)
 	end)
 end
 
-
 local function persistSlider(key, element, get)
 	persist(key, get, function(v)
 		if type(v) == "number" and element then
@@ -351,7 +349,6 @@ local function persistSlider(key, element, get)
 		end
 	end)
 end
-
 
 local function persistDropdown(key, element, get, apply)
 	persist(key, get, function(v)
@@ -368,7 +365,6 @@ local function persistDropdown(key, element, get, apply)
 		end
 	end)
 end
-
 
 local function persistColor(key, element, get, apply)
 	persist(key, function()
@@ -387,66 +383,64 @@ local function persistColor(key, element, get, apply)
 	end)
 end
 
-
 function Persist.Control(tab, kind, key, options, getter, apply)
-    local callback = options.Callback
-    options.Callback = function(...)
-        if not Session.Active or Session.Closing then return end
-        local result = table.pack(pcall(callback or function() end, ...))
-        Persist.MarkDirty()
-        if not result[1] then error(result[2], 0) end
-        return table.unpack(result, 2, result.n)
-    end
-    local method = kind == "Color" and "Colorpicker" or kind
-    local element = tab[method](tab, options)
-    if kind == "Toggle" then
-        persistToggle(key, element, getter)
-        Persist.Items[key].Set = function(value)
-            if type(value) ~= "boolean" or not element then return end
-            element:Set(value, true)
-            if callback then callback(value) end
-            Persist.MarkDirty()
-        end
-        Persist.Items[key].Disable = function()
-            if callback then callback(false) end
-        end
-    elseif kind == "Slider" then
-        persistSlider(key, element, getter)
-    elseif kind == "Dropdown" then
-        persistDropdown(key, element, getter, apply)
-    elseif kind == "Color" then
-        persistColor(key, element, getter, apply)
-    end
-    return element
+	local callback = options.Callback
+	options.Callback = function(...)
+		if not Session.Active or Session.Closing then return end
+		local result = table.pack(pcall(callback or function() end, ...))
+		Persist.MarkDirty()
+		if not result[1] then error(result[2], 0) end
+		return table.unpack(result, 2, result.n)
+	end
+	local method = kind == "Color" and "Colorpicker" or kind
+	local element = tab[method](tab, options)
+	if kind == "Toggle" then
+		persistToggle(key, element, getter)
+		Persist.Items[key].Set = function(value)
+			if type(value) ~= "boolean" or not element then return end
+			element:Set(value, true)
+			if callback then callback(value) end
+			Persist.MarkDirty()
+		end
+		Persist.Items[key].Disable = function()
+			if callback then callback(false) end
+		end
+	elseif kind == "Slider" then
+		persistSlider(key, element, getter)
+	elseif kind == "Dropdown" then
+		persistDropdown(key, element, getter, apply)
+	elseif kind == "Color" then
+		persistColor(key, element, getter, apply)
+	end
+	return element
 end
 
-
 function Session.Cleanup()
-    if Session.Closing or not Session.Active then return end
-    Session.Closing = true
-    if Persist.Ready then pcall(Persist.Save, true) end
-    Persist.Loading = true
-    for connection in pairs(Session.Connections) do ConnectionManager.Release(connection) end
-    table.clear(Session.Connections)
-    for thread in pairs(Session.Threads) do ConnectionManager.Release(thread) end
-    table.clear(Session.Threads)
-    for index = #Persist.Order, 1, -1 do
-        local item = Persist.Items[Persist.Order[index]]
-        if item and item.Disable then
-            local ok, enabled = pcall(item.Get)
-            if ok and enabled == true then pcall(item.Disable) end
-        end
-    end
-    Session.Cleanups:Cleanup()
-    for name in pairs(Session.RenderBindings) do pcall(RunService.UnbindFromRenderStep, RunService, name) end
-    table.clear(Session.RenderBindings)
-    Session.Active = false
-    for instance in pairs(Session.Roots) do ConnectionManager.Release(instance) end
-    for instance in pairs(Session.Instances) do ConnectionManager.Release(instance) end
-    table.clear(Session.Roots)
-    table.clear(Session.Instances)
-    if Session.DestroyWindow then pcall(Session.DestroyWindow) end
-    if env.__NexvyrRuntimeSession == Session then env.__NexvyrRuntimeSession = nil end
+	if Session.Closing or not Session.Active then return end
+	Session.Closing = true
+	if Persist.Ready then pcall(Persist.Save, true) end
+	Persist.Loading = true
+	for connection in pairs(Session.Connections) do ConnectionManager.Release(connection) end
+	table.clear(Session.Connections)
+	for thread in pairs(Session.Threads) do ConnectionManager.Release(thread) end
+	table.clear(Session.Threads)
+	for index = #Persist.Order, 1, -1 do
+		local item = Persist.Items[Persist.Order[index]]
+		if item and item.Disable then
+			local ok, enabled = pcall(item.Get)
+			if ok and enabled == true then pcall(item.Disable) end
+		end
+	end
+	Session.Cleanups:Cleanup()
+	for name in pairs(Session.RenderBindings) do pcall(RunService.UnbindFromRenderStep, RunService, name) end
+	table.clear(Session.RenderBindings)
+	Session.Active = false
+	for instance in pairs(Session.Roots) do ConnectionManager.Release(instance) end
+	for instance in pairs(Session.Instances) do ConnectionManager.Release(instance) end
+	table.clear(Session.Roots)
+	table.clear(Session.Instances)
+	if Session.DestroyWindow then pcall(Session.DestroyWindow) end
+	if env.__NexvyrRuntimeSession == Session then env.__NexvyrRuntimeSession = nil end
 end
 
 local nexvyrUpdateTargetFeatures
@@ -460,18 +454,23 @@ local nexvyrStartHitboxWorker
 local nexvyrStartAnimationWorker
 local equipGunEnabled = false
 local nexvyrSetInvisibleWorker
+local nexvyrInvisRestore
 local nexvyrCreadoresPause
 local nexvyrInvisSettleUntil = 0
 local nexvyrRestoreRealAnims
 local nexvyrAntiInvisibleStatus
+local FovCfg = { mostrar = false, ocultar = false, radio = 300, forma = "Circular", color = Color3.fromRGB(255, 255, 255) }
+local KnifeSK = { on = false, tp = true, wall = true, cache = nil, t = 0, capturado = nil }
+
 Session.Cleanups:Add(function()
-    if nexvyrCreadoresPause then pcall(nexvyrCreadoresPause, true) end
-    if Persist.TelaCleanup then pcall(Persist.TelaCleanup) end
-    local aimCleanup = env.__NexvyrDmvsAimCleanup
-    if type(aimCleanup) == "function" then pcall(aimCleanup) end
-    if env.__NexvyrDmvsAimCleanup == aimCleanup then env.__NexvyrDmvsAimCleanup = nil end
-    env.NexvyrTargetPart = nil
+	if nexvyrCreadoresPause then pcall(nexvyrCreadoresPause, true) end
+	if Persist.TelaCleanup then pcall(Persist.TelaCleanup) end
+	local aimCleanup = env.__NexvyrDmvsAimCleanup
+	if type(aimCleanup) == "function" then pcall(aimCleanup) end
+	if env.__NexvyrDmvsAimCleanup == aimCleanup then env.__NexvyrDmvsAimCleanup = nil end
+	env.NexvyrTargetPart = nil
 end)
+
 local screenGui = Session.New("ScreenGui")
 screenGui.Name = "NexvyrHub_Overlays"
 screenGui.ResetOnSpawn = false
@@ -484,42 +483,42 @@ espFolder.Parent = screenGui
 local Library
 local XYR_URL = "https://raw.githubusercontent.com/nexvyrr/interface/refs/heads/main/xyr.lua"
 local xyrCacheFile = "NexvyrUILib_Cache.txt"
+
 local ok, result = pcall(function()
-    local function tryLibrary(code)
-        if type(code) ~= "string" or code == "" then return nil end
-        local fn = loadstring(code)
-        if not fn then return nil end
-        local success, lib = pcall(fn)
-        if success and type(lib) == "table" then return lib end
-        return nil
-    end
-    local success, body = pcall(function() return game:HttpGet(XYR_URL) end)
-    if success then
-        local lib = tryLibrary(body)
-        if lib then
-            if writefile then pcall(writefile, xyrCacheFile, body) end
-            return lib
-        end
-    end
-    if isfile and readfile and isfile("xyr.lua") then
-        local localLib = tryLibrary(readfile("xyr.lua"))
-        if localLib then return localLib end
-    end
-    if isfile and readfile and isfile(xyrCacheFile) then
-        local cached = tryLibrary(readfile(xyrCacheFile))
-        if cached then return cached end
-    end
-    error("No se pudo cargar la libreria UI")
+	local function tryLibrary(code)
+		if type(code) ~= "string" or code == "" then return nil end
+		local fn = loadstring(code)
+		if not fn then return nil end
+		local success, lib = pcall(fn)
+		if success and type(lib) == "table" then return lib end
+		return nil
+	end
+	local success, body = pcall(function() return game:HttpGet(XYR_URL) end)
+	if success then
+		local lib = tryLibrary(body)
+		if lib then
+			if writefile then pcall(writefile, xyrCacheFile, body) end
+			return lib
+		end
+	end
+	if isfile and readfile and isfile("xyr.lua") then
+		local localLib = tryLibrary(readfile("xyr.lua"))
+		if localLib then return localLib end
+	end
+	if isfile and readfile and isfile(xyrCacheFile) then
+		local cached = tryLibrary(readfile(xyrCacheFile))
+		if cached then return cached end
+	end
+	error("No se pudo cargar la libreria UI")
 end)
 
 if ok and type(result) == "table" then
 	Library = result
 else
 	warn("Error al cargar la UI: " .. tostring(result))
-    Session.Cleanup()
+	Session.Cleanup()
 	return
 end
-
 
 if not Session.Active or Session.Closing then return end
 
@@ -527,26 +526,25 @@ local Window = Library:CreateWindow({
 	Title = "NEXVYRHUB | DUELS [v4.0]",
 	Author = "By 7.dui🇲🇽",
 	Style = "Pegasus",
-    Animations = false,
-    Transitions = true,
-    DeferOpen = true,
-    LazyTabs = true,
+	Animations = false,
+	Transitions = true,
+	DeferOpen = true,
+	LazyTabs = true,
 	ToggleKey = Enum.KeyCode.F15,
 	Topbar = { Height = 44, ButtonsType = "Default" } })
 
-
 if not Session.Active or Session.Closing then
-    pcall(function() Window:Destroy() end)
-    return
+	pcall(function() Window:Destroy() end)
+	return
 end
 
 do
-    local destroyWindow = Window.Destroy
-    Session.DestroyWindow = function()
-        if type(destroyWindow) == "function" then destroyWindow(Window) end
-    end
-    Window.Destroy = function() Session.Cleanup() end
-    if type(Window.OnDestroy) == "function" then Window:OnDestroy(Session.Cleanup) end
+	local destroyWindow = Window.Destroy
+	Session.DestroyWindow = function()
+		if type(destroyWindow) == "function" then destroyWindow(Window) end
+	end
+	Window.Destroy = function() Session.Cleanup() end
+	if type(Window.OnDestroy) == "function" then Window:OnDestroy(Session.Cleanup) end
 end
 
 local ExtrasScriptsSection = Window:Section({ Title = "Extra Scripts", Opened = true })
@@ -555,12 +553,14 @@ local FarmeoSection = Window:Section({ Title = "Farming", Opened = true })
 local EfectosSection = Window:Section({ Title = "Effects", Opened = true })
 local CreadoresSection = Window:Section({ Title = "Creators", Opened = true })
 local ConfigSection = Window:Section({ Title = "Settings", Opened = true })
+
 local Tabs = {
 	ExtrasScripts = ExtrasScriptsSection:Tab({ Title = "Extra Scripts", Icon = "square-code" }),
 	Graficos = ExtrasScriptsSection:Tab({ Title = "Graphics", Icon = "palette" }),
 	Botones = ExtrasScriptsSection:Tab({ Title = "Buttons", Icon = "gamepad-2" }),
 	Inicio = PrincipalesSection:Tab({ Title = "Home", Icon = "house", Lazy = false }),
 	Aim = PrincipalesSection:Tab({ Title = "Aim", Icon = "target" }),
+	AimKnife = PrincipalesSection:Tab({ Title = "Aim Knife", Icon = "sword" }),
 	Vis = PrincipalesSection:Tab({ Title = "Visual", Icon = "eye" }),
 	KillAll = PrincipalesSection:Tab({ Title = "Kill All", Icon = "triangle-alert" }),
 	Invisible = PrincipalesSection:Tab({ Title = "Invisible", Icon = "ghost" }),
@@ -579,196 +579,26 @@ local Tabs = {
 
 
 do
-    local methods = { "Button", "Toggle", "Slider", "Dropdown", "Colorpicker", "Gallery", "MusicPlayer", "TrackList", "Paragraph" }
-    for _, tab in pairs(Tabs) do
-        for _, methodName in ipairs(methods) do
-            local method = tab[methodName]
-            if type(method) == "function" then
-                tab[methodName] = function(self, options, ...)
-                    if type(options) == "table" then
-                        for key, callback in pairs(options) do
-                            if type(callback) == "function" and (key == "Callback" or (type(key) == "string" and key:sub(1, 2) == "On")) then
-                                local handler = callback
-                                options[key] = function(...) return Session.Run(handler, ...) end
-                            end
-                        end
-                    end
-                    return method(self, options, ...)
-                end
-            end
-        end
-    end
-end
-
-
-local nexvyrSetServerUsers
-
-
-do
-	local Stats = game:GetService("Stats")
-	local WORKER_URL = "https://usuarios-activos.theluxzgod.workers.dev"
-	local REFRESH_SECONDS = 360
-	local PING_REFRESH_SECONDS = 30
-	local ACTIVE_COLOR = "#30ff6a"
-	local SERVER_COLOR = "#4cc9f0"
-	local levels = {
-		{ Max = 80, Color = "#30ff6a" },
-		{ Max = 150, Color = "#ffd23f" },
-		{ Max = 250, Color = "#ff9f1c" },
-		{ Max = math.huge, Color = "#ff3b3b" },
-	}
-	local pingTag
-	local activeTag
-	local serverTag
-	local currentLevel = 1
-	local pingText = "-- ms"
-	local lastActive
-	local serverCount = 1
-
-
-	local function fetchActive()
-		local url = WORKER_URL .. "/ping?id=" .. tostring(player.UserId)
-		local body = httpGet(url)
-		if not body then
-			return nil
-		end
-
-		local okDecode, data = pcall(function()
-			return HttpService:JSONDecode(body)
-		end)
-
-		if okDecode and type(data) == "table" and type(data.active) == "number" then
-			return math.floor(data.active)
-		end
-
-		return nil
-	end
-
-	local function formatCount(n)
-		local s = tostring(n)
-		local formatted = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
-		return (formatted:gsub("^,", ""))
-	end
-
-	local function readPing()
-		local value
-		pcall(function()
-			local network = Stats:FindFirstChild("Network")
-			local items = network and network:FindFirstChild("ServerStatsItem")
-			local item = items and items:FindFirstChild("Data Ping")
-			if item then
-				value = item:GetValue()
-			end
-		end)
-
-		if type(value) ~= "number" then
-			pcall(function()
-				value = player:GetNetworkPing() * 1000
-			end)
-		end
-
-		if type(value) ~= "number" then
-			return nil
-		end
-
-		return math.max(0, math.floor(value + 0.5))
-	end
-
-	local function levelFor(ms)
-		for index, level in ipairs(levels) do
-			if ms <= level.Max then
-				return index
-			end
-		end
-
-		return #levels
-	end
-
-	local function destroyTag(tag)
-		if tag then
-			pcall(function()
-				tag:Destroy()
-			end)
-		end
-	end
-
-	local function makeTag(title, color, icon)
-		local okTag, tag = pcall(function()
-			return Window:Tag({ Title = title, Icon = icon, Color = Color3.fromHex(color) })
-		end)
-
-		if okTag then
-			return tag
-		end
-
-		return nil
-	end
-
-	local function setTag(tag, text)
-		if tag then
-			pcall(function()
-				tag:Set(text)
-			end)
-		end
-	end
-
-	local function buildTags()
-		destroyTag(pingTag)
-		destroyTag(activeTag)
-		destroyTag(serverTag)
-		pingTag = makeTag(pingText, levels[currentLevel].Color)
-		activeTag = makeTag(lastActive and formatCount(lastActive) or "--", ACTIVE_COLOR, "radio")
-		serverTag = makeTag(formatCount(serverCount), SERVER_COLOR, "users")
-	end
-
-	nexvyrSetServerUsers = function(count)
-		if type(count) ~= "number" then
-			return
-		end
-
-		serverCount = math.max(1, math.floor(count))
-		setTag(serverTag, formatCount(serverCount))
-	end
-
-	buildTags()
-
-	Session.Spawn(function()
-		while Session.Active and not Session.Closing do
-			local count = fetchActive()
-			if count then
-				lastActive = count
-			end
-
-			setTag(activeTag, lastActive and formatCount(lastActive) or "--")
-			task.wait(REFRESH_SECONDS)
-		end
-	end)
-
-	Session.Spawn(function()
-		while Session.Active and not Session.Closing do
-			local ms = readPing()
-			if ms then
-				local levelIndex = levelFor(ms)
-				pingText = tostring(ms) .. " ms"
-				if levelIndex ~= currentLevel then
-					currentLevel = levelIndex
-                    local color = Color3.fromHex(levels[currentLevel].Color)
-                    local updated = pingTag and type(pingTag.SetColor) == "function" and pcall(pingTag.SetColor, pingTag, color)
-                    if not updated then
-                        destroyTag(pingTag)
-                        pingTag = makeTag(pingText, levels[currentLevel].Color)
-                    end
-                    setTag(pingTag, pingText)
-				else
-					setTag(pingTag, pingText)
+	local methods = { "Button", "Toggle", "Slider", "Dropdown", "Colorpicker", "Gallery", "MusicPlayer", "TrackList", "Paragraph" }
+	for _, tab in pairs(Tabs) do
+		for _, methodName in ipairs(methods) do
+			local method = tab[methodName]
+			if type(method) == "function" then
+				tab[methodName] = function(self, options, ...)
+					if type(options) == "table" then
+						for key, callback in pairs(options) do
+							if type(callback) == "function" and (key == "Callback" or (type(key) == "string" and key:sub(1, 2) == "On")) then
+								local handler = callback
+								options[key] = function(...) return Session.Run(handler, ...) end
+							end
+						end
+					end
+					return method(self, options, ...)
 				end
 			end
-
-			task.wait(PING_REFRESH_SECONDS)
 		end
-	end)
+	end
 end
-
 
 do
 	local playerGui = player:WaitForChild("PlayerGui")
@@ -1762,9 +1592,9 @@ do
 		dmvsClearInfectionRound(false)
 	end
 
-    Session.Cleanups:Add(nexvyrStopTargetMonitor)
+	Session.Cleanups:Add(nexvyrStopTargetMonitor)
 	nexvyrRefreshTargetMonitor = function()
-		if autoShootEnabled or autoShootAgresivoEnabled or silentAimManualEnabled or equipGunEnabled or (espEnabled and (espSettings.Glow or espSettings.Box or espSettings.Name)) or hitboxEnabled or KillAllEnabled then
+		if autoShootEnabled or autoShootAgresivoEnabled or silentAimManualEnabled or KnifeSK.on or equipGunEnabled or (espEnabled and (espSettings.Glow or espSettings.Box or espSettings.Name)) or hitboxEnabled or KillAllEnabled then
 			nexvyrStartTargetMonitor()
 		else
 			nexvyrStopTargetMonitor()
@@ -1885,7 +1715,6 @@ do
 	end
 end
 
-
 local function estaRecargando(arma)
 	if not arma or not arma:IsA("Tool") then
 		return false
@@ -1930,7 +1759,6 @@ local function estaRecargando(arma)
 	return false
 end
 
-
 local function IsRoundTimerActive()
 	local gui = player:FindFirstChild("PlayerGui")
 	if not gui then
@@ -1971,6 +1799,7 @@ end
 
 
 Tabs.ExtrasScripts:Section({ Title = "Scripts Extras", Icon = "code" })
+
 Tabs.ExtrasScripts:Button({
 	Title = "Copiar avatares",
 	Icon = "user-check",
@@ -1981,6 +1810,7 @@ Tabs.ExtrasScripts:Button({
 		end)
 	end
 })
+
 Tabs.ExtrasScripts:Button({
 	Title = "Tools locales",
 	Icon = "wrench",
@@ -1991,6 +1821,7 @@ Tabs.ExtrasScripts:Button({
 		end)
 	end
 })
+
 Tabs.ExtrasScripts:Button({
 	Title = "Emotes locales",
 	Icon = "smile",
@@ -2001,6 +1832,7 @@ Tabs.ExtrasScripts:Button({
 		end)
 	end
 })
+
 do
 	Tabs.ExtrasScripts:Note({ Text = "Estas opciones se le agregaran más en un futuro, podría tener pequeños bugs al usarlo." })
 end
@@ -2672,46 +2504,44 @@ do
 		end
 	end
 
-    local presets = {
-        { Key = "Noche", Title = "Noche Sangrienta", Apply = ApplyNocheSangrienta },
-        { Key = "Atardecer", Title = "Atardecer Fantástico", Apply = ApplyAtardecer },
-        { Key = "SinVida", Title = "Sin Vida", Apply = ApplySinVida },
-        { Key = "Final", Title = "El final", Apply = ApplyElFinal },
-        { Key = "Skype", Title = "skype", Apply = ApplySkype },
-    }
-    local activePreset
-    local changing = false
-    local function selectPreset(preset, enabled)
-        if changing then return end
-        enabled = enabled == true
-        if (gfxActive[preset.Key] == true) == enabled then return end
-        changing = true
-        local ok, err = pcall(function()
-            if enabled and activePreset and activePreset ~= preset then
-                local previous = activePreset
-                gfxActive[previous.Key] = false
-                activePreset = nil
-                previous.Apply(false)
-                previous.Control:Set(false, true)
-            end
-            gfxActive[preset.Key] = enabled
-            if enabled then activePreset = preset elseif activePreset == preset then activePreset = nil end
-            preset.Apply(enabled)
-        end)
-        changing = false
-        if not ok then error(err, 0) end
-    end
-    for _, preset in ipairs(presets) do
-        local entry = preset
-        entry.Control = Persist.Control(Tabs.Graficos, "Toggle", "Gfx" .. entry.Key, {
-            Title = entry.Title,
-            Value = false,
-            Callback = function(state) selectPreset(entry, state) end,
-        }, function() return gfxActive[entry.Key] == true end)
-    end
-
+	local presets = {
+		{ Key = "Noche", Title = "Noche Sangrienta", Apply = ApplyNocheSangrienta },
+		{ Key = "Atardecer", Title = "Atardecer Fantástico", Apply = ApplyAtardecer },
+		{ Key = "SinVida", Title = "Sin Vida", Apply = ApplySinVida },
+		{ Key = "Final", Title = "El final", Apply = ApplyElFinal },
+		{ Key = "Skype", Title = "skype", Apply = ApplySkype },
+	}
+	local activePreset
+	local changing = false
+	local function selectPreset(preset, enabled)
+		if changing then return end
+		enabled = enabled == true
+		if (gfxActive[preset.Key] == true) == enabled then return end
+		changing = true
+		local ok, err = pcall(function()
+			if enabled and activePreset and activePreset ~= preset then
+				local previous = activePreset
+				gfxActive[previous.Key] = false
+				activePreset = nil
+				previous.Apply(false)
+				previous.Control:Set(false, true)
+			end
+			gfxActive[preset.Key] = enabled
+			if enabled then activePreset = preset elseif activePreset == preset then activePreset = nil end
+			preset.Apply(enabled)
+		end)
+		changing = false
+		if not ok then error(err, 0) end
+	end
+	for _, preset in ipairs(presets) do
+		local entry = preset
+		entry.Control = Persist.Control(Tabs.Graficos, "Toggle", "Gfx" .. entry.Key, {
+			Title = entry.Title,
+			Value = false,
+			Callback = function(state) selectPreset(entry, state) end,
+		}, function() return gfxActive[entry.Key] == true end)
+	end
 end
-
 
 do
 	Tabs.Graficos:Section({ Title = "Anti Lag", Icon = "zap" })
@@ -2720,7 +2550,7 @@ do
 	local RESTORE_BATCH = 1500
 	local active = false
 	local restoring = false
-    local pendingRestores = {}
+	local pendingRestores = {}
 	local session = 0
 	local connections = ConnectionManager.newList()
 	local saved = setmetatable({}, { __mode = "k" })
@@ -2929,34 +2759,34 @@ do
 	local function disable()
 		session += 1
 		active = false
-        connections:Cleanup()
+		connections:Cleanup()
 		local snapshot = saved
 		local strongSnapshot = strongSaved
 		saved = setmetatable({}, { __mode = "k" })
 		strongSaved = {}
 		pinned = {}
-        restoring = true
-        local record = { Weak = snapshot, Strong = strongSnapshot }
-        pendingRestores[#pendingRestores + 1] = record
-        local function restoreNow()
-            pcall(restoreStore, record.Weak)
-            pcall(restoreStore, record.Strong)
-            local index = table.find(pendingRestores, record)
-            if index then table.remove(pendingRestores, index) end
-            restoring = #pendingRestores > 0
-        end
-        if not Session.Closing then Session.Spawn(restoreNow) end
+		restoring = true
+		local record = { Weak = snapshot, Strong = strongSnapshot }
+		pendingRestores[#pendingRestores + 1] = record
+		local function restoreNow()
+			pcall(restoreStore, record.Weak)
+			pcall(restoreStore, record.Strong)
+			local index = table.find(pendingRestores, record)
+			if index then table.remove(pendingRestores, index) end
+			restoring = #pendingRestores > 0
+		end
+		if not Session.Closing then Session.Spawn(restoreNow) end
 	end
 
-    Session.Cleanups:Add(function()
-        if active then disable() end
-        for _, record in ipairs(pendingRestores) do
-            pcall(restoreStore, record.Weak)
-            pcall(restoreStore, record.Strong)
-        end
-        table.clear(pendingRestores)
-        restoring = false
-    end)
+	Session.Cleanups:Add(function()
+		if active then disable() end
+		for _, record in ipairs(pendingRestores) do
+			pcall(restoreStore, record.Weak)
+			pcall(restoreStore, record.Strong)
+		end
+		table.clear(pendingRestores)
+		restoring = false
+	end)
 	UIElements.TogAntiLag = Persist.Control(Tabs.Graficos, "Toggle", "GfxAntiLag", {
 		Title = "Anti Lag",
 		Value = false,
@@ -2975,7 +2805,27 @@ do
 		return active
 	end)
 
-
+	Tabs.Graficos:Section({ Title = "Seleccionar", Icon = "gauge" })
+	local fpsSeleccionado
+	local function aplicarFps(valor)
+		local fps = tonumber(string.match(valor or "", "%d+"))
+		if fps and typeof(setfpscap) == "function" then
+			pcall(setfpscap, fps)
+		end
+	end
+	UIElements.DropFpsCap = Persist.Control(Tabs.Graficos, "Dropdown", "DropFpsCap", {
+		Title = "FPS",
+		Values = { "60fps", "120fps", "150fps" },
+		Callback = function(Value)
+			fpsSeleccionado = Value
+			aplicarFps(Value)
+		end
+	}, function()
+		return fpsSeleccionado
+	end, function(v)
+		fpsSeleccionado = v
+		aplicarFps(v)
+	end)
 end
 
 
@@ -3757,13 +3607,176 @@ do
 			end)
 		end
 	end)
-
-
 end
-
 
 task.wait()
 
+
+local nexvyrSetServerUsers
+
+do
+	local Stats = game:GetService("Stats")
+	local WORKER_URL = "https://usuarios-activos.theluxzgod.workers.dev"
+	local REFRESH_SECONDS = 360
+	local PING_REFRESH_SECONDS = 30
+	local ACTIVE_COLOR = "#30ff6a"
+	local SERVER_COLOR = "#4cc9f0"
+	local levels = {
+		{ Max = 80, Color = "#30ff6a" },
+		{ Max = 150, Color = "#ffd23f" },
+		{ Max = 250, Color = "#ff9f1c" },
+		{ Max = math.huge, Color = "#ff3b3b" },
+	}
+	local pingTag
+	local activeTag
+	local serverTag
+	local currentLevel = 1
+	local pingText = "-- ms"
+	local lastActive
+	local serverCount = 1
+
+	local function fetchActive()
+		local url = WORKER_URL .. "/ping?id=" .. tostring(player.UserId)
+		local body = httpGet(url)
+		if not body then
+			return nil
+		end
+
+		local okDecode, data = pcall(function()
+			return HttpService:JSONDecode(body)
+		end)
+
+		if okDecode and type(data) == "table" and type(data.active) == "number" then
+			return math.floor(data.active)
+		end
+
+		return nil
+	end
+
+	local function formatCount(n)
+		local s = tostring(n)
+		local formatted = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+		return (formatted:gsub("^,", ""))
+	end
+
+	local function readPing()
+		local value
+		pcall(function()
+			local network = Stats:FindFirstChild("Network")
+			local items = network and network:FindFirstChild("ServerStatsItem")
+			local item = items and items:FindFirstChild("Data Ping")
+			if item then
+				value = item:GetValue()
+			end
+		end)
+
+		if type(value) ~= "number" then
+			pcall(function()
+				value = player:GetNetworkPing() * 1000
+			end)
+		end
+
+		if type(value) ~= "number" then
+			return nil
+		end
+
+		return math.max(0, math.floor(value + 0.5))
+	end
+
+	local function levelFor(ms)
+		for index, level in ipairs(levels) do
+			if ms <= level.Max then
+				return index
+			end
+		end
+
+		return #levels
+	end
+
+	local function destroyTag(tag)
+		if tag then
+			pcall(function()
+				tag:Destroy()
+			end)
+		end
+	end
+
+	local function makeTag(title, color, icon)
+		local okTag, tag = pcall(function()
+			return Window:Tag({ Title = title, Icon = icon, Color = Color3.fromHex(color) })
+		end)
+
+		if okTag then
+			return tag
+		end
+
+		return nil
+	end
+
+	local function setTag(tag, text)
+		if tag then
+			pcall(function()
+				tag:Set(text)
+			end)
+		end
+	end
+
+	local function buildTags()
+		destroyTag(pingTag)
+		destroyTag(activeTag)
+		destroyTag(serverTag)
+		pingTag = makeTag(pingText, levels[currentLevel].Color)
+		activeTag = makeTag(lastActive and formatCount(lastActive) or "--", ACTIVE_COLOR, "radio")
+		serverTag = makeTag(formatCount(serverCount), SERVER_COLOR, "users")
+	end
+
+	nexvyrSetServerUsers = function(count)
+		if type(count) ~= "number" then
+			return
+		end
+
+		serverCount = math.max(1, math.floor(count))
+		setTag(serverTag, formatCount(serverCount))
+	end
+
+	buildTags()
+
+	Session.Spawn(function()
+		while Session.Active and not Session.Closing do
+			local count = fetchActive()
+			if count then
+				lastActive = count
+			end
+
+			setTag(activeTag, lastActive and formatCount(lastActive) or "--")
+			task.wait(REFRESH_SECONDS)
+		end
+	end)
+
+	Session.Spawn(function()
+		while Session.Active and not Session.Closing do
+			local ms = readPing()
+			if ms then
+				local levelIndex = levelFor(ms)
+				pingText = tostring(ms) .. " ms"
+				if levelIndex ~= currentLevel then
+					currentLevel = levelIndex
+					local color = Color3.fromHex(levels[currentLevel].Color)
+					local updated = pingTag and type(pingTag.SetColor) == "function" and pcall(pingTag.SetColor, pingTag, color)
+					if not updated then
+						destroyTag(pingTag)
+						pingTag = makeTag(pingText, levels[currentLevel].Color)
+					end
+					setTag(pingTag, pingText)
+				else
+					setTag(pingTag, pingText)
+				end
+			end
+
+			task.wait(PING_REFRESH_SECONDS)
+		end
+	end)
+end
 
 do
 	local DISCORD_LINK = "https://discord.gg/xw3Rr2W7v"
@@ -3886,18 +3899,18 @@ do
 	new("UICorner", { CornerRadius = UDim.new(0, 12) }, discordImg)
 	new("UIStroke", { Color = LTheme.Border or Color3.fromRGB(146, 152, 165), Transparency = 0.8, Thickness = 1.5 }, discordImg)
 	Tabs.Inicio:Paragraph({ Title = "Únete al discord copiando el link", Align = "Center" })
-    Session.Spawn(function()
-        while Window._booting and Session.Active and not Session.Closing do task.wait(0.1) end
-        task.wait(1.5)
-        if not Session.Active or Session.Closing or not Tabs.Inicio:IsVisible() or not discordImg.Parent or discordImg.IsLoaded then return end
-        if type(Library.LoadImageId) == "function" then
-            Library.LoadImageId(IMAGE_ID, function(url)
-                if Session.Active and not Session.Closing and discordImg.Parent and not discordImg.IsLoaded and type(url) == "string" then
-                    discordImg.Image = url
-                end
-            end)
-        end
-    end)
+	Session.Spawn(function()
+		while Window._booting and Session.Active and not Session.Closing do task.wait(0.1) end
+		task.wait(1.5)
+		if not Session.Active or Session.Closing or not Tabs.Inicio:IsVisible() or not discordImg.Parent or discordImg.IsLoaded then return end
+		if type(Library.LoadImageId) == "function" then
+			Library.LoadImageId(IMAGE_ID, function(url)
+				if Session.Active and not Session.Closing and discordImg.Parent and not discordImg.IsLoaded and type(url) == "string" then
+					discordImg.Image = url
+				end
+			end)
+		end
+	end)
 
 	Tabs.Inicio:Button({
 		Title = "Copiar link",
@@ -3927,6 +3940,7 @@ end
 
 
 Tabs.Aim:Section({ Title = "Auto Shoot", Icon = "target" })
+
 UIElements.TogAutoShoot = Persist.Control(Tabs.Aim, "Toggle", "TogAutoShoot", {
 	Title = "Auto Shoot (Normal - Cabeza/Torso)",
 	Callback = function(Value)
@@ -3942,7 +3956,6 @@ UIElements.TogAutoShoot = Persist.Control(Tabs.Aim, "Toggle", "TogAutoShoot", {
 }, function()
 	return autoShootEnabled
 end)
-
 
 UIElements.TogAutoShootAgr = Persist.Control(Tabs.Aim, "Toggle", "TogAutoShootAgr", {
 	Title = "Auto Shoot (Agresivo - Hitbox Completa)",
@@ -3960,7 +3973,6 @@ UIElements.TogAutoShootAgr = Persist.Control(Tabs.Aim, "Toggle", "TogAutoShootAg
 	return autoShootAgresivoEnabled
 end)
 
-
 UIElements.DropAutoShootPart = Persist.Control(Tabs.Aim, "Dropdown", "DropAutoShootPart", {
 	Title = "Target: Parte del cuerpo",
 	Values = { "Cabeza", "Torso", "Cuerpo Completo" },
@@ -3974,7 +3986,6 @@ end, function(v)
 	autoShootTargetPart = v
 end)
 
-
 UIElements.TogEquipGun = Persist.Control(Tabs.Aim, "Toggle", "TogEquipGun", {
 	Title = "Equipar pistola",
 	Value = false,
@@ -3987,7 +3998,6 @@ UIElements.TogEquipGun = Persist.Control(Tabs.Aim, "Toggle", "TogEquipGun", {
 }, function()
 	return equipGunEnabled
 end)
-
 
 do
 	local nexvyrEquipWorkerRunning = false
@@ -4092,11 +4102,11 @@ do
 	end
 end
 
-
 Tabs.Aim:Space()
 Tabs.Aim:Divider()
 Tabs.Aim:Space()
 Tabs.Aim:Section({ Title = "Silent Aim", Icon = "radar" })
+
 UIElements.TogSilentAimManual = Persist.Control(Tabs.Aim, "Toggle", "TogSilentAimManual", {
 	Title = "Silent Aim",
 	Callback = function(Value)
@@ -4113,7 +4123,6 @@ UIElements.TogSilentAimManual = Persist.Control(Tabs.Aim, "Toggle", "TogSilentAi
 	return silentAimManualEnabled
 end)
 
-
 UIElements.DropSilentAimPart = Persist.Control(Tabs.Aim, "Dropdown", "DropSilentAimPart", {
 	Title = "Target: Parte del cuerpo",
 	Values = { "Cabeza", "Torso", "Cuerpo Completo" },
@@ -4126,6 +4135,333 @@ UIElements.DropSilentAimPart = Persist.Control(Tabs.Aim, "Dropdown", "DropSilent
 end, function(v)
 	silentAimTargetPart = v
 end)
+
+Tabs.Aim:Section({ Title = "Silent Aim + fov", Icon = "target" })
+
+UIElements.TogMostrarFov = Persist.Control(Tabs.Aim, "Toggle", "TogMostrarFov", {
+	Title = "Mostrar fov",
+	Callback = function(Value)
+		FovCfg.mostrar = Value == true
+		FovCfg.refrescar()
+	end
+}, function()
+	return FovCfg.mostrar
+end)
+
+UIElements.TogNoMostrarFov = Persist.Control(Tabs.Aim, "Toggle", "TogNoMostrarFov", {
+	Title = "No mostrar fov",
+	Callback = function(Value)
+		FovCfg.ocultar = Value == true
+		FovCfg.refrescar()
+	end
+}, function()
+	return FovCfg.ocultar
+end)
+
+UIElements.SliFovRadio = Persist.Control(Tabs.Aim, "Slider", "SliFovRadio", {
+	Title = "Tamaño del FOV",
+	Step = 1,
+	Value = { Min = 50, Max = 800, Default = 300 },
+	Callback = function(v)
+		FovCfg.radio = math.clamp(tonumber(v) or 300, 50, 800)
+		FovCfg.refrescar()
+	end
+}, function()
+	return FovCfg.radio
+end)
+
+UIElements.DropFovForma = Persist.Control(Tabs.Aim, "Dropdown", "DropFovForma", {
+	Title = "Forma del FOV",
+	Values = { "Circular", "Estrella", "Corazón", "Fantasma", "Calavera" },
+	Value = "Circular",
+	Callback = function(Value)
+		FovCfg.forma = Value
+		FovCfg.refrescar()
+	end
+}, function()
+	return FovCfg.forma
+end, function(v)
+	FovCfg.forma = v
+end)
+
+UIElements.ColFov = Persist.Control(Tabs.Aim, "Color", "ColFov", {
+	Title = "Color del FOV",
+	Default = Color3.fromRGB(255, 255, 255),
+	Callback = function(c)
+		FovCfg.color = c
+		FovCfg.refrescar()
+	end
+}, function()
+	return FovCfg.color
+end, function(c)
+	FovCfg.color = c
+end)
+
+do
+	local fovGui = Session.New("ScreenGui")
+	fovGui.Name = "NexvyrFovOverlay"
+	fovGui.ResetOnSpawn = false
+	fovGui.IgnoreGuiInset = true
+	fovGui.DisplayOrder = 998
+	fovGui.Enabled = false
+	fovGui.Parent = player:WaitForChild("PlayerGui")
+
+	local raizFov = Session.New("Frame", fovGui)
+	raizFov.Name = "FovRaiz"
+	raizFov.AnchorPoint = Vector2.new(0.5, 0.5)
+	raizFov.Position = UDim2.fromScale(0.5, 0.5)
+	raizFov.Size = UDim2.fromOffset(0, 0)
+	raizFov.BackgroundTransparency = 1
+	raizFov.BorderSizePixel = 0
+	raizFov.ZIndex = 10
+
+	local segmentosFov = {}
+
+	local function limpiarFov()
+		for i = #segmentosFov, 1, -1 do
+			segmentosFov[i]:Destroy()
+			segmentosFov[i] = nil
+		end
+	end
+
+	local function segmentoFov(a, b)
+		local dx, dy = b.X - a.X, b.Y - a.Y
+		local f = Instance.new("Frame")
+		f.AnchorPoint = Vector2.new(0.5, 0.5)
+		f.BorderSizePixel = 0
+		f.BackgroundColor3 = FovCfg.color
+		f.Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy) + 1, 2)
+		f.Position = UDim2.fromOffset((a.X + b.X) / 2, (a.Y + b.Y) / 2)
+		f.Rotation = math.deg(math.atan2(dy, dx))
+		f.ZIndex = 10
+		f.Parent = raizFov
+		segmentosFov[#segmentosFov + 1] = f
+	end
+
+	local function poligonoFov(pts, cerrado)
+		local ultimo = cerrado and #pts or #pts - 1
+		for i = 1, ultimo do
+			segmentoFov(pts[i], pts[i % #pts + 1])
+		end
+	end
+
+	local function formasFov(R)
+		local lista = {}
+		if FovCfg.forma == "Estrella" then
+			local pts = {}
+			for i = 0, 9 do
+				local ang = -math.pi / 2 + i * math.pi / 5
+				local r = i % 2 == 0 and R or R * 0.45
+				pts[#pts + 1] = Vector2.new(math.cos(ang) * r, math.sin(ang) * r)
+			end
+			lista[1] = { pts = pts, cerrado = true }
+		elseif FovCfg.forma == "Corazón" then
+			local k = R / 16
+			local pts = {}
+			for i = 0, 63 do
+				local t = i * math.pi * 2 / 64
+				local x = 16 * math.sin(t) ^ 3
+				local y = 13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t)
+				pts[#pts + 1] = Vector2.new(x * k, (-y - 2.5) * k)
+			end
+			lista[1] = { pts = pts, cerrado = true }
+		elseif FovCfg.forma == "Fantasma" then
+			local k = R / 18
+			local pts = {}
+			for i = 0, 24 do
+				local a = math.pi - math.pi * i / 24
+				pts[#pts + 1] = Vector2.new(18 * math.cos(a) * k, (-3.5 - 18 * math.sin(a)) * k)
+			end
+			for _, cx in ipairs({ 13.5, 4.5, -4.5, -13.5 }) do
+				for j = 0, 6 do
+					local phi = math.pi * j / 6
+					pts[#pts + 1] = Vector2.new((cx + 4.5 * math.cos(phi)) * k, (17 + 4.5 * math.sin(phi)) * k)
+				end
+			end
+			lista[1] = { pts = pts, cerrado = true }
+		elseif FovCfg.forma == "Calavera" then
+			local pts = {}
+			for i = 0, 16 do
+				local a = math.pi - math.pi * i / 16
+				pts[#pts + 1] = Vector2.new(0.8 * math.cos(a) * R, (-0.2 - 0.8 * math.sin(a)) * R)
+			end
+			for _, p in ipairs({ { 0.8, 0.1 }, { 0.6, 0.45 }, { 0.6, 0.85 }, { -0.6, 0.85 }, { -0.6, 0.45 }, { -0.8, 0.1 } }) do
+				pts[#pts + 1] = Vector2.new(p[1] * R, p[2] * R)
+			end
+			lista[1] = { pts = pts, cerrado = true }
+			for _, cx in ipairs({ -0.36, 0.36 }) do
+				local ojo = {}
+				for j = 0, 11 do
+					local a = j * math.pi * 2 / 12
+					ojo[#ojo + 1] = Vector2.new((cx + 0.22 * math.cos(a)) * R, (-0.1 + 0.22 * math.sin(a)) * R)
+				end
+				lista[#lista + 1] = { pts = ojo, cerrado = true }
+			end
+			lista[#lista + 1] = { pts = { Vector2.new(0, 0.12 * R), Vector2.new(-0.1 * R, 0.34 * R), Vector2.new(0.1 * R, 0.34 * R) }, cerrado = true }
+			for _, x in ipairs({ -0.3, 0, 0.3 }) do
+				lista[#lista + 1] = { pts = { Vector2.new(x * R, 0.6 * R), Vector2.new(x * R, 0.85 * R) }, cerrado = false }
+			end
+		else
+			local pts = {}
+			for i = 0, 71 do
+				local a = i * math.pi * 2 / 72
+				pts[#pts + 1] = Vector2.new(math.cos(a) * R, math.sin(a) * R)
+			end
+			lista[1] = { pts = pts, cerrado = true }
+		end
+		return lista
+	end
+
+	local function refrescarFov()
+		limpiarFov()
+		local visible = FovCfg.mostrar == true and FovCfg.ocultar ~= true
+		fovGui.Enabled = visible
+		if not visible then
+			return
+		end
+		for _, linea in ipairs(formasFov(FovCfg.radio)) do
+			poligonoFov(linea.pts, linea.cerrado)
+		end
+	end
+	FovCfg.refrescar = refrescarFov
+end
+
+
+do
+	local clParamsCuchillo = RaycastParams.new()
+	clParamsCuchillo.FilterType = Enum.RaycastFilterType.Exclude
+	local remotoMatar
+	local ultimoGolpeCuchillo = 0
+
+	function KnifeSK.esCuch(tool)
+		if not (tool and tool:IsA("Tool")) then
+			return false
+		end
+		if tool:FindFirstChild("fire") or tool:FindFirstChild("showBeam") then
+			return false
+		end
+		return tool:FindFirstChild("Slash") ~= nil or tool:FindFirstChild("SlashStart") ~= nil
+	end
+
+	function KnifeSK.matar(pt)
+		task.wait(0.1)
+		if os.clock() - ultimoGolpeCuchillo < 0.25 then
+			return
+		end
+		if not (pt and pt.Parent) then
+			return
+		end
+		local pl = Players:GetPlayerFromCharacter(pt.Parent)
+		local hum = pt.Parent:FindFirstChildOfClass("Humanoid")
+		if not (pl and pl ~= player and hum and hum.Health > 0) then
+			return
+		end
+		if not (remotoMatar and remotoMatar.Parent) and KnifeSK.capturado and KnifeSK.capturado.Parent then
+			remotoMatar = KnifeSK.capturado
+		end
+		if not (remotoMatar and remotoMatar.Parent) and getgc and debug and debug.getconstants and debug.getupvalues then
+			pcall(function()
+				for _, f in ipairs(getgc(true)) do
+					if type(f) == "function" and not (isexecutorclosure and isexecutorclosure(f)) then
+						local okc, consts = pcall(debug.getconstants, f)
+						if okc and type(consts) == "table" then
+							local tiene = false
+							for _, c in pairs(consts) do
+								if c == "bb15e94b-1af0-48fe-be2b-b2f9e007565a" then
+									tiene = true
+									break
+								end
+							end
+							if tiene then
+								local oku, ups = pcall(debug.getupvalues, f)
+								if oku and type(ups) == "table" then
+									for _, u in pairs(ups) do
+										if typeof(u) == "Instance" and u:IsA("RemoteEvent") then
+											remotoMatar = u
+											KnifeSK.capturado = u
+											return
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end)
+		end
+		if not (remotoMatar and remotoMatar.Parent) then
+			pcall(function()
+				local net = require(game:GetService("ReplicatedStorage"):WaitForChild("Packages"):WaitForChild("Net"))
+				remotoMatar = net:RemoteEvent("KnifeKill")
+			end)
+		end
+		if not remotoMatar then
+			return
+		end
+		ultimoGolpeCuchillo = os.clock()
+		pcall(function()
+			remotoMatar:FireServer("bb15e94b-1af0-48fe-be2b-b2f9e007565a", pl, pt.Position)
+		end)
+	end
+
+	function KnifeSK.pick()
+		local ahora = os.clock()
+		if ahora - KnifeSK.t < 0.05 then
+			return KnifeSK.cache
+		end
+		KnifeSK.t = ahora
+		KnifeSK.cache = nil
+		local ch = player.Character
+		local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+		local cam = workspace.CurrentCamera
+		if not (hum and hum.Health > 0 and cam) then
+			return nil
+		end
+		local raiz = ch:FindFirstChild("HumanoidRootPart")
+		if not raiz then
+			return nil
+		end
+		local mejorVisible, dv, mejorAny, da = nil, math.huge, nil, math.huge
+		for _, pl in ipairs(Session.Players()) do
+			if pl ~= player and esEnemigoValido(pl) then
+				local m = pl.Character
+				local hm = m and m:FindFirstChildOfClass("Humanoid")
+				local parte = m and (m:FindFirstChild("UpperTorso") or m:FindFirstChild("Torso") or m:FindFirstChild("HumanoidRootPart"))
+				if hm and hm.Health > 0 and parte then
+					local d = (parte.Position - raiz.Position).Magnitude
+					if d < da then
+						mejorAny, da = parte, d
+					end
+					if d < dv then
+						clParamsCuchillo.FilterDescendantsInstances = { ch, m }
+						if not workspace:Raycast(cam.CFrame.Position, parte.Position - cam.CFrame.Position, clParamsCuchillo) then
+							mejorVisible, dv = parte, d
+						end
+					end
+				end
+			end
+		end
+		if KnifeSK.wall then
+			KnifeSK.cache = mejorVisible
+		else
+			KnifeSK.cache = mejorVisible or mejorAny
+		end
+		return KnifeSK.cache
+	end
+
+	UIElements.TogSilentCuchillo = Persist.Control(Tabs.AimKnife, "Toggle", "TogSilentCuchillo", {
+		Title = "Silent Aim con cuchillo",
+		Callback = function(Value)
+			KnifeSK.on = Value == true
+			KnifeSK.cache, KnifeSK.t = nil, 0
+			if nexvyrUpdateTargetFeatures then
+				nexvyrUpdateTargetFeatures()
+			end
+		end
+	}, function()
+		return KnifeSK.on
+	end)
+end
 
 
 do
@@ -4172,7 +4508,7 @@ do
 	end)
 
 	local function nexvyrAimActive()
-		return autoShootEnabled or autoShootAgresivoEnabled or silentAimManualEnabled
+		return autoShootEnabled or autoShootAgresivoEnabled or silentAimManualEnabled or KnifeSK.on
 	end
 
 	local function nexvyrValidTarget(target)
@@ -4402,8 +4738,51 @@ do
 					return originalNamecall(self, ...)
 				end
 
+				if KnifeSK.on and self ~= workspace and typeof(self) == "Instance" and getnamecallmethod() == "FireServer" then
+					local a = table.pack(...)
+					if a[1] == "bb15e94b-1af0-48fe-be2b-b2f9e007565a" then
+						KnifeSK.capturado = self
+					end
+					if a[1] == "959d5e90-231d-4f6e-8861-050e2c22b938" and typeof(a[2]) == "CFrame" and typeof(a[3]) == "Vector3" then
+						nexvyrHooks.ResolvingRay = true
+						local okp, pt = pcall(KnifeSK.pick)
+						nexvyrHooks.ResolvingRay = false
+						local fs = self.FireServer
+						if KnifeSK.on and okp and pt and pt.Parent then
+							local hrp = pt.Parent:FindFirstChild("HumanoidRootPart")
+							a[2] = CFrame.new(hrp and hrp.Position or pt.Position)
+						end
+						fs(self, table.unpack(a, 1, a.n))
+						if KnifeSK.tp and okp and pt and pt.Parent then
+							task.spawn(KnifeSK.matar, pt)
+						end
+						return
+					end
+				end
+
 				if self == workspace and not nexvyrHooks.ResolvingRay then
 					local method = getnamecallmethod()
+					if KnifeSK.on and method == "FindPartOnRayWithIgnoreList" then
+						local ray = (...)
+						if typeof(ray) == "Ray" and math.abs(ray.Direction.Magnitude - 1000) < 1 then
+							local eq = player.Character and player.Character:FindFirstChildOfClass("Tool")
+							if eq and KnifeSK.esCuch(eq) then
+								nexvyrHooks.ResolvingRay = true
+								local okp, pt = pcall(KnifeSK.pick)
+								nexvyrHooks.ResolvingRay = false
+								if okp and pt and pt.Parent then
+									local hrp = pt.Parent:FindFirstChild("HumanoidRootPart") or pt
+									local visible = pt
+									if visible.Transparency >= 1 then
+										visible = pt.Parent:FindFirstChild("UpperTorso") or pt.Parent:FindFirstChild("Torso") or pt.Parent:FindFirstChild("Head") or pt
+									end
+									if visible.Transparency < 1 then
+										return visible, hrp.Position, Vector3.new(0, 1, 0), visible.Material
+									end
+								end
+							end
+						end
+					end
 					local direct = method and nexvyrDirectCalls[method]
 					if direct then
 						local args = table.pack(...)
@@ -5047,8 +5426,6 @@ do
 			nexvyrESPWorkerRunning = false
 		end)
 	end
-
-
 end
 
 
@@ -5063,7 +5440,6 @@ local function limpiarHitboxes()
 		end
 	end
 end
-
 
 do
 	local nexvyrHitboxWorkerRunning = false
@@ -5155,7 +5531,6 @@ do
 	end
 end
 
-
 do
 	local KILLALL_MOVE_SPEED = 39.9
 	local KILLALL_APPROACH_DISTANCE = 1.2
@@ -5188,6 +5563,7 @@ do
 	local KILLALL_BOB_SPEED = 20
 	local KILLALL_BOB_UP = 2.5
 	local KILLALL_BOB_DOWN = 1.5
+	local KILLALL_STEP = 1 / 250
 	local KillAll = {}
 	KillAll.__index = KillAll
 	function KillAll.new()
@@ -6051,12 +6427,19 @@ do
 			self.safePosition = nil
 		end
 
-		self.connections:Add(Session.Connect(RunService.Heartbeat, function(dt)
+		local killAcc = 0
+		self.connections:Add(Session.Connect(RunService.Stepped, function(_, dt)
 			if not self.running then
 				return
 			end
 
-			self:Update(dt)
+			killAcc = math.min(killAcc + dt, 0.1)
+			local n = 0
+			while killAcc >= KILLALL_STEP and n < 26 do
+				killAcc -= KILLALL_STEP
+				n += 1
+				self:Update(KILLALL_STEP)
+			end
 		end))
 
 		self.connections:Add(Session.Connect(player.CharacterAdded, function()
@@ -6124,8 +6507,8 @@ do
 	KillAllInstance = KillAll.new()
 end
 
-
 Tabs.KillAll:Section({ Title = "Kill All", Icon = "triangle-alert" })
+
 UIElements.TogKillAll = Persist.Control(Tabs.KillAll, "Toggle", "TogKillAll", {
 	Title = "Kill All",
 	Value = false,
@@ -6145,11 +6528,11 @@ UIElements.TogKillAll = Persist.Control(Tabs.KillAll, "Toggle", "TogKillAll", {
 	return KillAllEnabled
 end)
 
-
 Tabs.KillAll:Space()
 Tabs.KillAll:Divider()
 Tabs.KillAll:Space()
 Tabs.KillAll:Section({ Title = "Hitbox Expander", Icon = "package" })
+
 UIElements.TogHitbox = Persist.Control(Tabs.KillAll, "Toggle", "TogHitbox", {
 	Title = "Activar Hitbox",
 	Value = false,
@@ -6169,7 +6552,6 @@ UIElements.TogHitbox = Persist.Control(Tabs.KillAll, "Toggle", "TogHitbox", {
 	return hitboxEnabled
 end)
 
-
 UIElements.TogHitboxInvisible = Persist.Control(Tabs.KillAll, "Toggle", "TogHitboxInvisible", {
 	Title = "Hitbox Invisible",
 	Value = false,
@@ -6179,7 +6561,6 @@ UIElements.TogHitboxInvisible = Persist.Control(Tabs.KillAll, "Toggle", "TogHitb
 }, function()
 	return hitboxInvisible
 end)
-
 
 UIElements.SliHitboxSize = Persist.Control(Tabs.KillAll, "Slider", "SliHitboxSize", {
 	Title = "Tamaño de la Hitbox",
@@ -6191,7 +6572,6 @@ UIElements.SliHitboxSize = Persist.Control(Tabs.KillAll, "Slider", "SliHitboxSiz
 }, function()
 	return hitboxSize
 end)
-
 
 UIElements.ColHitbox = Persist.Control(Tabs.KillAll, "Color", "ColHitbox", {
 	Title = "Color de la Hitbox",
@@ -6208,7 +6588,6 @@ end)
 
 Tabs.Invisible:Section({ Title = "Invisible", Icon = "ghost" })
 
-
 UIElements.TogInvisible = Persist.Control(Tabs.Invisible, "Toggle", "TogInvisible", {
 	Title = "Invisible",
 	Value = false,
@@ -6221,7 +6600,6 @@ UIElements.TogInvisible = Persist.Control(Tabs.Invisible, "Toggle", "TogInvisibl
 }, function()
 	return InvisibilityActive
 end)
-
 
 do
 	local antiActive = false
@@ -6282,7 +6660,6 @@ do
 				Session.Unbind(STEP_NAME)
 			end)
 
-
 			if Value then
 				filterStamp = 0
 				Session.Bind(STEP_NAME, Enum.RenderPriority.Camera.Value - 1, fix)
@@ -6292,12 +6669,10 @@ do
 		return antiActive
 	end)
 
-
 	nexvyrAntiInvisibleStatus = function()
 		return antiActive
 	end
 end
-
 
 do
 	local invisState = {
@@ -6309,6 +6684,7 @@ do
 		Pending = nil,
 		OriginalTransparency = {},
 		HeartbeatConnection = nil,
+		SteppedConnection = nil,
 		DescendantConnection = nil,
 		CharacterAddedConnection = nil,
 		CharacterRemovingConnection = nil,
@@ -6372,6 +6748,11 @@ do
 			invisState.HeartbeatConnection = nil
 		end
 
+		if invisState.SteppedConnection then
+			invisState.SteppedConnection:Disconnect()
+			invisState.SteppedConnection = nil
+		end
+
 		if invisState.RenderBound then
 			pcall(function()
 				Session.Unbind(invisRenderName)
@@ -6386,6 +6767,8 @@ do
 		invisState.Humanoid = nil
 	end
 
+	nexvyrInvisRestore = restorePosition
+
 	local function updatePosition()
 		if not invisState.Enabled or invisState.Pending then
 			return
@@ -6398,7 +6781,7 @@ do
 		end
 
 		local originalCFrame = root.CFrame
-		local displacedCFrame = originalCFrame + Vector3.new(0, -100, 0)
+		local displacedCFrame = originalCFrame + Vector3.new(0, 300, 0)
 		invisState.Pending = {
 			Root = root,
 			Humanoid = humanoid,
@@ -6440,6 +6823,7 @@ do
 			end
 
 			invisState.RenderBound = true
+			invisState.SteppedConnection = Session.Connect(RunService.Stepped, restorePosition)
 			invisState.HeartbeatConnection = Session.Connect(RunService.Heartbeat, updatePosition)
 		end)
 	end
@@ -6488,7 +6872,6 @@ Tabs.Tramposo:Section({ Title = "Tramposo", Icon = "zap" })
 local SPEED = 28.7
 local JUMP_POWER = 45
 
-
 do
 	local remote = ReplicatedStorage:WaitForChild("MovementState", 3)
 	local function notify(kind, on)
@@ -6507,7 +6890,7 @@ do
 	local FLY_ACCEL = 10
 	local FLY_BRAKE = 13
 	local FLY_TURN = 12
-	local FLY_SPEED = 45
+	local FLY_SPEED = 67
 	local FLY_PITCH_DEAD = math.rad(15)
 	local FLY_LEAN = 35
 	local FLY_ROLL = 25
@@ -6516,6 +6899,7 @@ do
 	local NOCLIP_BRAKE = 20
 	local NOCLIP_TURN = 14
 	local NOCLIP_MAX_FALL = 120
+	local NOCLIP_DT = 1 / 350
 	local flyConn, speedConn, jumpConn, requestConn
 	local noclipConn, noclipStepConn
 	local noclipPos, noclipRoot, noclipRot
@@ -6539,15 +6923,21 @@ do
 	noclipParams.RespectCanCollide = true
 
 	local FIXED_DT = 1 / 120
-	local function makeAccumulator(fn)
+	local FLY_DT = 1 / 350
+	local JUMP_DT = 1 / 350
+	local INF_JUMP_BOOST = 1.6
+	local SPEED_DT = 1 / 350
+	local function makeAccumulator(fn, step)
+		step = step or FIXED_DT
+		local maxSteps = math.floor(MAX_DT / step) + 1
 		local acc = 0
 		return function(dt)
 			acc = math.min(acc + dt, MAX_DT)
 			local n = 0
-			while acc >= FIXED_DT and n < 12 do
-				acc = acc - FIXED_DT
+			while acc >= step and n < maxSteps do
+				acc = acc - step
 				n = n + 1
-				fn(FIXED_DT)
+				fn(step)
 			end
 		end
 	end
@@ -6618,8 +7008,11 @@ do
 			end
 
 			root.CFrame = root.CFrame + slideStep(root, speedVel * dt)
-		end)
+		end, SPEED_DT)
 		speedConn = Session.Connect(RunService.Stepped, function(_, dt)
+			if nexvyrInvisRestore then
+				nexvyrInvisRestore()
+			end
 			tick(dt)
 		end)
 	end
@@ -6662,10 +7055,10 @@ do
 			local rate = jumpHeld and JUMP_RISE or JUMP_FALL
 			jumpVel = jumpVel + (target - jumpVel) * (1 - math.exp(-rate * dt))
 			if jumpVel > 0.5 then
-				root.CFrame = root.CFrame + Vector3.new(0, jumpVel * dt, 0)
+				root.CFrame = root.CFrame + Vector3.new(0, jumpVel * dt * INF_JUMP_BOOST, 0)
 				cancelFall(root)
 			end
-		end)
+		end, JUMP_DT)
 		jumpConn = Session.Connect(RunService.Stepped, function(_, dt)
 			tick(dt)
 		end)
@@ -6747,10 +7140,6 @@ do
 			return
 		end
 
-		pcall(function()
-			UIElements.TogNoclip:Set(false)
-		end)
-
 		local tick = makeAccumulator(function(dt)
 			local hum, root = getChar()
 			local cam = workspace.CurrentCamera
@@ -6788,12 +7177,18 @@ do
 				flat = Vector3.new(cf.UpVector.X, 0, cf.UpVector.Z)
 			end
 
-			local goalRot = CFrame.lookAt(Vector3.zero, flat.Unit).Rotation
+			local yaw = CFrame.lookAt(Vector3.zero, flat.Unit)
+			local camPitch = math.asin(math.clamp(look.Y, -1, 1))
+			local pitch = math.sign(camPitch) * math.max(math.abs(camPitch) - FLY_PITCH_DEAD, 0)
+			pitch = math.clamp(pitch, -math.rad(FLY_LEAN), math.rad(FLY_LEAN))
+			local localVel = yaw:VectorToObjectSpace(flyVel)
+			local roll = -math.clamp(localVel.X / math.max(FLY_SPEED, 1), -1, 1) * math.rad(FLY_ROLL)
+			local goalRot = yaw.Rotation * CFrame.Angles(pitch, 0, roll)
 			local rot = root.CFrame.Rotation:Lerp(goalRot, 1 - math.exp(-FLY_TURN * dt))
 			root.CFrame = CFrame.new(flyPos) * rot
 			root.AssemblyLinearVelocity = Vector3.zero
 			root.AssemblyAngularVelocity = Vector3.zero
-		end)
+		end, FLY_DT)
 
 		flyConn = Session.Connect(RunService.Heartbeat, function(dt)
 			local hum = getChar()
@@ -6845,18 +7240,27 @@ do
 			return
 		end
 
-		pcall(function()
-			UIElements.TogFly:Set(false)
-		end)
-
+		local noclipCache, noclipCacheChar, noclipCacheTime = {}, nil, 0
 		noclipStepConn = Session.Connect(RunService.Stepped, function()
 			local char = player.Character
 			if not char then
 				return
 			end
 
-			for _, part in ipairs(char:GetDescendants()) do
-				if part:IsA("BasePart") and part.CanCollide then
+			local now = os.clock()
+			if char ~= noclipCacheChar or now - noclipCacheTime >= 1 then
+				noclipCacheChar = char
+				noclipCacheTime = now
+				table.clear(noclipCache)
+				for _, part in ipairs(char:GetDescendants()) do
+					if part:IsA("BasePart") then
+						noclipCache[#noclipCache + 1] = part
+					end
+				end
+			end
+
+			for _, part in ipairs(noclipCache) do
+				if part.Parent and part.CanCollide then
 					if noclipSaved[part] == nil then
 						noclipSaved[part] = true
 					end
@@ -6867,6 +7271,11 @@ do
 		end)
 
 		local tick = makeAccumulator(function(dt)
+			if flyConn then
+				noclipVel = Vector3.zero
+				return
+			end
+
 			local hum, root = getChar()
 			if not hum or not root or hum.Health <= 0 or hum.Sit then
 				noclipVel = Vector3.zero
@@ -6884,7 +7293,7 @@ do
 			end
 
 			root.CFrame = root.CFrame + noclipVel * dt
-		end)
+		end, NOCLIP_DT)
 
 		noclipConn = Session.Connect(RunService.Heartbeat, function(dt)
 			tick(dt)
@@ -6939,12 +7348,6 @@ do
 		Title = "Volar",
 		Value = false,
 		Callback = function(state)
-			if state and noclipConn then
-				pcall(function()
-					UIElements.TogNoclip:Set(false)
-				end)
-			end
-
 			SetFly(state)
 		end
 	}, function()
@@ -6954,9 +7357,9 @@ do
 	UIElements.SliFly = Persist.Control(Tabs.Tramposo, "Slider", "SliFly", {
 		Title = "Velocidad de volar",
 		Step = 1,
-		Value = { Min = 0, Max = MAX_VALUE, Default = 45 },
+		Value = { Min = 0, Max = 67, Default = 67 },
 		Callback = function(v)
-			FLY_SPEED = math.clamp(v, 0, MAX_VALUE)
+			FLY_SPEED = math.clamp(v, 0, 67)
 		end
 	}, function()
 		return FLY_SPEED
@@ -6971,19 +7374,6 @@ do
 	}, function()
 		return noclipConn ~= nil
 	end)
-
-	UIElements.SliNoclip = Persist.Control(Tabs.Tramposo, "Slider", "SliNoclip", {
-		Title = "Velocidad de No clip",
-		Step = 1,
-		Value = { Min = 0, Max = MAX_VALUE, Default = 30 },
-		Callback = function(v)
-			NOCLIP_SPEED = math.clamp(v, 0, MAX_VALUE)
-		end
-	}, function()
-		return NOCLIP_SPEED
-	end)
-
-
 end
 
 
@@ -7040,8 +7430,6 @@ do
 	}, function()
 		return getgenv().AutoEventFarm == true
 	end)
-
-
 end
 
 
@@ -7052,16 +7440,14 @@ local PadZoneConfig = {
 		["3v3"] = { ZoneName = "PadZone3", MainPad = "Pad1", AltPad = "Pad2" },
 		["4v4"] = { ZoneName = "PadZone4", MainPad = "Pad1", AltPad = "Pad2" }
 	}, ["Left Platforms"] = {
-	["1v1"] = { ZoneName = "PadZone5", MainPad = "Pad1", AltPad = "Pad2" },
-	["2v2"] = { ZoneName = "PadZone6", MainPad = "Pad1", AltPad = "Pad2" },
-	["3v3"] = { ZoneName = "PadZone7", MainPad = "Pad1", AltPad = "Pad2" },
-	["4v4"] = { ZoneName = "PadZone8", MainPad = "Pad1", AltPad = "Pad2" }
-} }
-
+		["1v1"] = { ZoneName = "PadZone5", MainPad = "Pad1", AltPad = "Pad2" },
+		["2v2"] = { ZoneName = "PadZone6", MainPad = "Pad1", AltPad = "Pad2" },
+		["3v3"] = { ZoneName = "PadZone7", MainPad = "Pad1", AltPad = "Pad2" },
+		["4v4"] = { ZoneName = "PadZone8", MainPad = "Pad1", AltPad = "Pad2" }
+	} }
 
 AutoTeleportMainAlt = {}
 AutoTeleportMainAlt.__index = AutoTeleportMainAlt
-
 
 function AutoTeleportMainAlt.new()
 	return setmetatable({
@@ -7084,7 +7470,6 @@ function AutoTeleportMainAlt.new()
 	}, AutoTeleportMainAlt)
 end
 
-
 function AutoTeleportMainAlt:GetActiveRole()
 	if self.ActiveRole == "Main" then
 		return "Main"
@@ -7096,7 +7481,6 @@ function AutoTeleportMainAlt:GetActiveRole()
 
 	return nil
 end
-
 
 function AutoTeleportMainAlt:GetRoot()
 	local char = player.Character
@@ -7112,12 +7496,10 @@ function AutoTeleportMainAlt:GetRoot()
 	return nil
 end
 
-
 function AutoTeleportMainAlt:GetHumanoid()
 	local char = player.Character
 	return char and char:FindFirstChildOfClass("Humanoid") or nil
 end
-
 
 function AutoTeleportMainAlt:Attr(name)
 	local v = player:GetAttribute(name)
@@ -7127,7 +7509,6 @@ function AutoTeleportMainAlt:Attr(name)
 
 	return nil
 end
-
 
 function AutoTeleportMainAlt:Snapshot()
 	local gameAttr = self:Attr("Game")
@@ -7145,12 +7526,10 @@ function AutoTeleportMainAlt:Snapshot()
 	}
 end
 
-
 function AutoTeleportMainAlt:IsOnMatch()
 	local s = self:Snapshot()
 	return s and s.InGame == true and s.InMap ~= true and s.Alive
 end
-
 
 function AutoTeleportMainAlt:ResolvePad(role)
 	local rowConfig = PadZoneConfig[self.PlatformRow] or PadZoneConfig["Right Platforms"]
@@ -7179,7 +7558,6 @@ function AutoTeleportMainAlt:ResolvePad(role)
 	return nil
 end
 
-
 function AutoTeleportMainAlt:IsOnPad(pad)
 	if not pad then
 		return false
@@ -7194,7 +7572,6 @@ function AutoTeleportMainAlt:IsOnPad(pad)
 	local half = pad.Size / 2
 	return math.abs(rel.X) <= half.X + 0.5 and math.abs(rel.Z) <= half.Z + 0.5 and rel.Y >= - (half.Y + 6) and rel.Y <= half.Y + 14
 end
-
 
 function AutoTeleportMainAlt:MarkPad(pad, isAlt)
 	if not pad then
@@ -7215,7 +7592,6 @@ function AutoTeleportMainAlt:MarkPad(pad, isAlt)
 	end)
 end
 
-
 function AutoTeleportMainAlt:UnmarkPad()
 	if self.HighlightedPad and self.PadColors[self.HighlightedPad] then
 		local pad = self.HighlightedPad
@@ -7231,7 +7607,6 @@ function AutoTeleportMainAlt:UnmarkPad()
 	self.HighlightedPad = nil
 end
 
-
 function AutoTeleportMainAlt:FindVoteRemote()
 	local pkgs = ReplicatedStorage:FindFirstChild("Packages")
 	local net = pkgs and pkgs:FindFirstChild("Networking")
@@ -7242,7 +7617,6 @@ function AutoTeleportMainAlt:FindVoteRemote()
 
 	return nil
 end
-
 
 function AutoTeleportMainAlt:FindVisibleMapVote()
 	local pg = player:FindFirstChild("PlayerGui")
@@ -7261,7 +7635,6 @@ function AutoTeleportMainAlt:FindVisibleMapVote()
 
 	return nil
 end
-
 
 function AutoTeleportMainAlt:VoteMap()
 	local s = self:Snapshot()
@@ -7291,7 +7664,6 @@ function AutoTeleportMainAlt:VoteMap()
 	end)
 end
 
-
 function AutoTeleportMainAlt:FindSetStateRemote()
 	local pkgs = ReplicatedStorage:FindFirstChild("Packages")
 	local net = pkgs and pkgs:FindFirstChild("Networking")
@@ -7302,7 +7674,6 @@ function AutoTeleportMainAlt:FindSetStateRemote()
 
 	return nil
 end
-
 
 function AutoTeleportMainAlt:CancelQueue()
 	local now = os.clock()
@@ -7321,7 +7692,6 @@ function AutoTeleportMainAlt:CancelQueue()
 	end)
 end
 
-
 function AutoTeleportMainAlt:HideGameFrame()
 	local pg = player:FindFirstChild("PlayerGui")
 	local main = pg and pg:FindFirstChild("Main")
@@ -7333,7 +7703,6 @@ function AutoTeleportMainAlt:HideGameFrame()
 	end
 end
 
-
 function AutoTeleportMainAlt:HoldCenter()
 	local hum = self:GetHumanoid()
 	local root = self:GetRoot()
@@ -7343,7 +7712,6 @@ function AutoTeleportMainAlt:HoldCenter()
 		end)
 	end
 end
-
 
 function AutoTeleportMainAlt:Teleport(pad)
 	if not pad then
@@ -7364,7 +7732,6 @@ function AutoTeleportMainAlt:Teleport(pad)
 		hum:MoveTo(pad.Position)
 	end)
 end
-
 
 function AutoTeleportMainAlt:Process()
 	if not self.Running then
@@ -7404,13 +7771,11 @@ function AutoTeleportMainAlt:Process()
 	self:Teleport(pad)
 end
 
-
 function AutoTeleportMainAlt:Kick()
 	if self.Running then
 		self:Process()
 	end
 end
-
 
 function AutoTeleportMainAlt:Start()
 	if self.Running then
@@ -7461,7 +7826,6 @@ function AutoTeleportMainAlt:Start()
 	self:Process()
 end
 
-
 function AutoTeleportMainAlt:Stop()
 	if not self.Running then
 		return
@@ -7474,12 +7838,10 @@ function AutoTeleportMainAlt:Stop()
 	self.VotedMap = nil
 end
 
-
 AutoTeleportMainAltInstance = AutoTeleportMainAlt.new()
-
-
 Tabs.RachaFarm:Section({ Title = "Auto Teleport Main/Alt", Icon = "map" })
 local autoTPMainToggle, autoTPAltToggle
+
 autoTPMainToggle = Persist.Control(Tabs.RachaFarm, "Toggle", "TogAutoTPMain", {
 	Title = "Auto Teleport (Main)",
 	Value = false,
@@ -7504,7 +7866,6 @@ autoTPMainToggle = Persist.Control(Tabs.RachaFarm, "Toggle", "TogAutoTPMain", {
 }, function()
 	return AutoTeleportMainAltInstance.ActiveRole == "Main"
 end)
-
 
 autoTPAltToggle = Persist.Control(Tabs.RachaFarm, "Toggle", "TogAutoTPAlt", {
 	Title = "Auto Teleport (Alt)",
@@ -7531,7 +7892,6 @@ autoTPAltToggle = Persist.Control(Tabs.RachaFarm, "Toggle", "TogAutoTPAlt", {
 	return AutoTeleportMainAltInstance.ActiveRole == "Alt"
 end)
 
-
 UIElements.DropDuelType = Persist.Control(Tabs.RachaFarm, "Dropdown", "DropDuelType", {
 	Title = "Tipo de Duelo",
 	Values = { "1v1", "2v2", "3v3", "4v4" },
@@ -7552,7 +7912,6 @@ end, function(v)
 		AutoTeleportMainAltInstance.DuelType = v
 	end
 end)
-
 
 UIElements.DropPlatformRow = Persist.Control(Tabs.RachaFarm, "Dropdown", "DropPlatformRow", {
 	Title = "Fila de Plataformas",
@@ -7579,7 +7938,7 @@ end)
 do
 	local TweenService = game:GetService("TweenService")
 	local Debris = game:GetService("Debris")
-	local EFFECTS_URL = "https://raw.githubusercontent.com/Xyraniz/Roblox/refs/heads/main/Scripts/Utilities/Dmvs-Effects.luau"
+	local EFFECTS_URL = "https://raw.githubusercontent.com/whirlpooI/Game-dmvs/refs/heads/main/Dmvs-Effects-Game.js"
 	local FROSTBITE_BODY_COLOR = Color3.fromRGB(53, 124, 133)
 	local DEFAULT_EFFECT = "SpiritOverload"
 
@@ -7598,7 +7957,6 @@ do
 		positions = {},
 		posConns = ConnectionManager.newList(),
 	}
-
 
 	local function bodyPart(target, character)
 		character = character or target.Character
@@ -7874,8 +8232,8 @@ do
 					if alive() and body.Parent then
 						pcall(function()
 							TweenService:Create(body,
-								TweenInfo.new(1.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
-								{CFrame = body.CFrame + Vector3.new(0, 18, 0)}):Play()
+							TweenInfo.new(1.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+							{CFrame = body.CFrame + Vector3.new(0, 18, 0)}):Play()
 						end)
 					end
 				end)
@@ -7925,8 +8283,8 @@ do
 						if typeof(scaleDuration) == "number" and scaleDuration > 0 then
 							pcall(function()
 								TweenService:Create(obj,
-									TweenInfo.new(scaleDuration, Enum.EasingStyle.Linear),
-									{TimeScale = endScale}):Play()
+								TweenInfo.new(scaleDuration, Enum.EasingStyle.Linear),
+								{TimeScale = endScale}):Play()
 							end)
 						else
 							pcall(function() obj.TimeScale = endScale end)
@@ -7951,7 +8309,6 @@ do
 			state.spawned[holder] = nil
 		end)
 	end
-
 
 	local function stopEffects()
 		ConnectionManager.CleanupList(state.posConns)
@@ -8042,7 +8399,6 @@ do
 	}, function()
 		return state.selected
 	end, selectEffect)
-
 
 	Session.Spawn(function()
 		loading = true
@@ -8151,7 +8507,6 @@ do
 		return false
 	end
 
-
 	local function clearVisual(id)
 		local visual = visuals[id]
 		if not visual then
@@ -8254,10 +8609,10 @@ do
 		end
 
 		local url = WORKER_URL .. "/h?i=" .. tostring(player.UserId)
-			.. "&n=" .. HttpService:UrlEncode(player.Name)
-			.. "&j=" .. game.JobId
-			.. "&q=1"
-			.. "&k=" .. WORKER_KEY
+		.. "&n=" .. HttpService:UrlEncode(player.Name)
+		.. "&j=" .. game.JobId
+		.. "&q=1"
+		.. "&k=" .. WORKER_KEY
 
 		local body = httpGet(url)
 		if not body then
@@ -8323,7 +8678,6 @@ do
 	}, function()
 		return showMod
 	end)
-
 
 	nexvyrCreadoresPause = function(state)
 		paused = state == true
@@ -8502,9 +8856,9 @@ do
 				return
 			end
 
-            if not Value and Persist.AutoSave and Persist.Dirty then Persist.Save(true) end
+			if not Value and Persist.AutoSave and Persist.Dirty then Persist.Save(true) end
 			Persist.AutoSave = Value
-            Persist.MarkDirty()
+			Persist.MarkDirty()
 			Persist.Save(true)
 		end
 	})
@@ -8518,9 +8872,144 @@ do
 		return tela.Enabled
 	end)
 
+	do
+		local colorArmas = { on = false, rainbow = false, objetivo = Color3.fromRGB(0, 170, 255) }
+		local registroArmas = {}
+		local marcadoArmas = setmetatable({}, { __mode = "k" })
+		local trabajandoArma = false
 
+		local function recordarArma(obj, prop)
+			local props = marcadoArmas[obj]
+			if not props then
+				props = {}
+				marcadoArmas[obj] = props
+			end
+			if props[prop] then
+				return
+			end
+			props[prop] = true
+			registroArmas[#registroArmas + 1] = { obj, prop, obj[prop] }
+		end
+
+		local function armasPropias()
+			local lista = {}
+			local contenedores = { player.Character or false, player:FindFirstChildOfClass("Backpack") or false }
+			for _, contenedor in ipairs(contenedores) do
+				if contenedor then
+					for _, herramienta in ipairs(contenedor:GetChildren()) do
+						local nombre = herramienta.Name
+						local visualArma = contenedor == player.Character and (nombre:find("^GunPartsFolder") or nombre:find("^GunDisplay") or nombre:find("^KnifePartsFolder") or nombre:find("^KnifeDisplay"))
+						if herramienta:IsA("Tool") or visualArma then
+							lista[#lista + 1] = herramienta
+						end
+					end
+				end
+			end
+			return lista
+		end
+
+		local function restaurarArmas()
+			for i = #registroArmas, 1, -1 do
+				local r = registroArmas[i]
+				pcall(function()
+					r[1][r[2]] = r[3]
+				end)
+				registroArmas[i] = nil
+			end
+			marcadoArmas = setmetatable({}, { __mode = "k" })
+		end
+
+		local function colorObjetivo()
+			if colorArmas.rainbow then
+				return Color3.fromHSV((os.clock() / 20) % 1, 1, 1)
+			end
+			return colorArmas.objetivo
+		end
+
+		local function trabajarArmas()
+			if trabajandoArma then
+				return
+			end
+			trabajandoArma = true
+			Session.Spawn(function()
+				while true do
+					local dt = task.wait(0.05)
+					if not (colorArmas.on or colorArmas.rainbow) then
+						break
+					end
+					local alpha = 1 - math.exp(-1.5 * dt)
+					local objetivo = colorObjetivo()
+					for _, raiz in ipairs(armasPropias()) do
+						local partes = raiz:GetDescendants()
+						if raiz:IsA("BasePart") then
+							table.insert(partes, 1, raiz)
+						end
+						for _, parte in ipairs(partes) do
+							if parte:IsA("BasePart") then
+								recordarArma(parte, "Color")
+								parte.Color = parte.Color:Lerp(objetivo, alpha)
+								if parte:IsA("MeshPart") then
+									recordarArma(parte, "TextureID")
+									parte.TextureID = ""
+								end
+							elseif parte:IsA("SurfaceAppearance") then
+								recordarArma(parte, "Parent")
+								parte.Parent = nil
+							end
+						end
+					end
+				end
+				trabajandoArma = false
+			end)
+		end
+
+		local function refrescarArmas()
+			if colorArmas.on or colorArmas.rainbow then
+				trabajarArmas()
+			else
+				restaurarArmas()
+			end
+		end
+
+		UIElements.TogColorArmas = Persist.Control(Tabs.Configuraciones, "Toggle", "TogColorArmas", {
+			Title = "Colores de armas",
+			Callback = function(Value)
+				colorArmas.on = Value == true
+				refrescarArmas()
+			end
+		}, function()
+			return colorArmas.on
+		end)
+
+		UIElements.ColArmas = Persist.Control(Tabs.Configuraciones, "Color", "ColArmas", {
+			Title = "Seleccionar color",
+			Default = colorArmas.objetivo,
+			Callback = function(c)
+				colorArmas.objetivo = c
+			end
+		}, function()
+			return colorArmas.objetivo
+		end, function(c)
+			colorArmas.objetivo = c
+		end)
+
+		UIElements.TogArmaColores = Persist.Control(Tabs.Configuraciones, "Toggle", "TogArmaColores", {
+			Title = "Arma de colores",
+			Callback = function(Value)
+				colorArmas.rainbow = Value == true
+				refrescarArmas()
+			end
+		}, function()
+			return colorArmas.rainbow
+		end)
+
+		Session.Cleanups:Add(function()
+			colorArmas.on = false
+			colorArmas.rainbow = false
+			restaurarArmas()
+		end)
+	end
 end
-
 
 do
 	local WINDOW_KEY = Enum.KeyCode.LeftControl
@@ -8554,7 +9043,6 @@ do
 		end)
 	end)
 end
-
 
 do
 	local TeleportService = game:GetService("TeleportService")
@@ -8714,238 +9202,238 @@ do
 			Idle2 = 10921232093,
 			Climb = 10921229866
 		}, ["Adidas Sports"] = {
-		Walk = 18537392113,
-		Run = 18537384940,
-		Jump = 18537380791,
-		Fall = 18537367238,
-		SwimIdle = 18537387180,
-		Swim = 18537389531,
-		Idle = 18537376492,
-		Idle2 = 18537371272,
-		Climb = 18537363391
-	}, ["Adidas Community"] = {
-		Walk = 122150855457006,
-		Run = 82598234841035,
-		Jump = 75290611992385,
-		Fall = 98600215928904,
-		SwimIdle = 109346520324160,
-		Swim = 133308483266208,
-		Idle = 122257458498464,
-		Idle2 = 102357151005774,
-		Climb = 88763136693023
-	}, ["Adidas Aura"] = {
-		Walk = 83842218823011,
-		Run = 118320322718866,
-		Jump = 109996626521204,
-		Fall = 95603166884636,
-		SwimIdle = 94922130551805,
-		Swim = 134530128383903,
-		Idle = 110211186840347,
-		Idle2 = 114191137265065,
-		Climb = 97824616490448
-	}, ["Wicked Popular"] = {
-		Walk = 92072849924640,
-		Run = 72301599441680,
-		Jump = 104325245285198,
-		Fall = 121152442762481,
-		Idle = 118832222982049,
-		Idle2 = 76049494037641,
-		SwimIdle = 113199415118199,
-		Swim = 99384245425157,
-		Climb = 131326830509784
-	}, ["Elder"] = {
-		Walk = 10921111375,
-		Run = 10921104374,
-		Jump = 10921107367,
-		Fall = 10921105765,
-		SwimIdle = 10921110146,
-		Swim = 10921108971,
-		Idle = 10921101664,
-		Idle2 = 10921102574,
-		Climb = 10921100400
-	}, ["Zombie"] = {
-		Walk = 10921355261,
-		Run = 616163682,
-		Jump = 10921351278,
-		Fall = 10921350320,
-		SwimIdle = 10921353442,
-		Swim = 10921352344,
-		Idle = 10921344533,
-		Idle2 = 10921345304,
-		Climb = 10921343576
-	}, ["Mage"] = {
-		Walk = 10921152678,
-		Run = 10921148209,
-		Jump = 10921149743,
-		Fall = 10921148939,
-		SwimIdle = 10921151661,
-		Swim = 10921150788,
-		Idle = 10921144709,
-		Idle2 = 10921145797,
-		Climb = 10921143404
-	}, ["Catwalk Glam"] = {
-		Walk = 109168724482748,
-		Run = 81024476153754,
-		Jump = 116936326516985,
-		Fall = 92294537340807,
-		SwimIdle = 98854111361360,
-		Swim = 134591743181628,
-		Idle = 133806214992291,
-		Idle2 = 94970088341563,
-		Climb = 119377220967554
-	}, ["Astronaut"] = {
-		Walk = 10921046031,
-		Run = 10921039308,
-		Jump = 10921042494,
-		Fall = 10921040576,
-		SwimIdle = 10921045006,
-		Swim = 10921044000,
-		Idle = 10921034824,
-		Idle2 = 10921036806,
-		Climb = 10921032124
-	}, ['Wicked "Dancing Through Life"'] = {
-		Walk = 73718308412641,
-		Run = 135515454877967,
-		Jump = 78508480717326,
-		Fall = 78147885297412,
-		SwimIdle = 129183123083281,
-		Swim = 110657013921774,
-		Idle = 92849173543269,
-		Idle2 = 132238900951109,
-		Climb = 129447497744818
-	}, ["Werewolf"] = {
-		Walk = 10921342074,
-		Run = 10921336997,
-		Fall = 10921337907,
-		SwimIdle = 10921341319,
-		Swim = 10921340419,
-		Idle = 10921330408,
-		Idle2 = 10921333667,
-		Climb = 10921329322
-	}, ["Superhero"] = {
-		Walk = 10921298616,
-		Run = 10921291831,
-		Jump = 10921294559,
-		Fall = 10921293273,
-		SwimIdle = 10921297391,
-		Swim = 10921295495,
-		Idle = 10921288909,
-		Idle2 = 10921290167,
-		Climb = 10921286911
-	}, ["Toy"] = {
-		Walk = 10921312010,
-		Run = 10921306285,
-		Jump = 10921308158,
-		Fall = 10921307241,
-		SwimIdle = 10921310341,
-		Swim = 10921309319,
-		Idle = 10921301576,
-		Climb = 10921300839
-	}, ["No Boundaries"] = {
-		Walk = 18747074203,
-		Run = 18747070484,
-		Jump = 18747069148,
-		Fall = 18747062535,
-		SwimIdle = 18747071682,
-		Swim = 18747073181,
-		Idle = 18747067405,
-		Idle2 = 18747063918,
-		Climb = 18747060903
-	}, ["NFL"] = {
-		Walk = 110358958299415,
-		Run = 117333533048078,
-		Jump = 119846112151352,
-		Fall = 129773241321032,
-		SwimIdle = 79090109939093,
-		Swim = 132697394189921,
-		Idle = 92080889861410,
-		Idle2 = 74451233229259,
-		Climb = 134630013742019
-	}, ["Amazon Unboxed"] = {
-		Walk = 90478085024465,
-		Run = 134824450619865,
-		Jump = 121454505477205,
-		Fall = 94788218468396,
-		SwimIdle = 129126268464847,
-		Swim = 105962919001086,
-		Idle = 98281136301627,
-		Climb = 121145883950231
-	}, ["Vampire"] = {
-		Walk = 10921326949,
-		Run = 10921320299,
-		Jump = 10921322186,
-		Fall = 10921321317,
-		SwimIdle = 10921325443,
-		Swim = 10921324408,
-		Idle = 10921315373,
-		Climb = 10921314188
-	}, ["Ninja"] = {
-		Walk = 656121766,
-		Run = 656118852,
-		Jump = 656117878,
-		Fall = 656115606,
-		SwimIdle = 656121397,
-		Swim = 656119721,
-		Idle = 656117400,
-		Idle2 = 656118341,
-		Climb = 656114359
-	}, ["Robot"] = {
-		Walk = 616095330,
-		Run = 616091570,
-		Jump = 616090535,
-		Fall = 616087089,
-		SwimIdle = 616094091,
-		Swim = 616092998,
-		Idle = 616088211,
-		Idle2 = 616089559,
-		Climb = 616086039
-	}, ["Levitation"] = {
-		Walk = 616013216,
-		Run = 616010382,
-		Jump = 616008936,
-		Fall = 616005863,
-		SwimIdle = 616012453,
-		Swim = 616011509,
-		Idle = 616006778,
-		Idle2 = 616008087,
-		Climb = 616003713
-	}, ["Stylish"] = {
-		Walk = 616146177,
-		Run = 616140816,
-		Jump = 616139451,
-		Fall = 616134815,
-		SwimIdle = 616144772,
-		Swim = 616143378,
-		Idle = 616136790,
-		Idle2 = 616138447,
-		Climb = 616133594
-	}, ["Bubbly"] = {
-		Walk = 910034870,
-		Run = 910025107,
-		Jump = 910016857,
-		Fall = 910001910,
-		SwimIdle = 910030921,
-		Swim = 910028158,
-		Idle = 910004836,
-		Idle2 = 910009958,
-		Climb = 909997997
-	}, ["Cartoon"] = {
-		Walk = 742640026,
-		Run = 742638842,
-		Jump = 742637942,
-		Fall = 742637151,
-		SwimIdle = 742639812,
-		Swim = 742639220,
-		Idle = 742637544,
-		Idle2 = 742638445,
-		Climb = 742636889
-	} }
+			Walk = 18537392113,
+			Run = 18537384940,
+			Jump = 18537380791,
+			Fall = 18537367238,
+			SwimIdle = 18537387180,
+			Swim = 18537389531,
+			Idle = 18537376492,
+			Idle2 = 18537371272,
+			Climb = 18537363391
+		}, ["Adidas Community"] = {
+			Walk = 122150855457006,
+			Run = 82598234841035,
+			Jump = 75290611992385,
+			Fall = 98600215928904,
+			SwimIdle = 109346520324160,
+			Swim = 133308483266208,
+			Idle = 122257458498464,
+			Idle2 = 102357151005774,
+			Climb = 88763136693023
+		}, ["Adidas Aura"] = {
+			Walk = 83842218823011,
+			Run = 118320322718866,
+			Jump = 109996626521204,
+			Fall = 95603166884636,
+			SwimIdle = 94922130551805,
+			Swim = 134530128383903,
+			Idle = 110211186840347,
+			Idle2 = 114191137265065,
+			Climb = 97824616490448
+		}, ["Wicked Popular"] = {
+			Walk = 92072849924640,
+			Run = 72301599441680,
+			Jump = 104325245285198,
+			Fall = 121152442762481,
+			Idle = 118832222982049,
+			Idle2 = 76049494037641,
+			SwimIdle = 113199415118199,
+			Swim = 99384245425157,
+			Climb = 131326830509784
+		}, ["Elder"] = {
+			Walk = 10921111375,
+			Run = 10921104374,
+			Jump = 10921107367,
+			Fall = 10921105765,
+			SwimIdle = 10921110146,
+			Swim = 10921108971,
+			Idle = 10921101664,
+			Idle2 = 10921102574,
+			Climb = 10921100400
+		}, ["Zombie"] = {
+			Walk = 10921355261,
+			Run = 616163682,
+			Jump = 10921351278,
+			Fall = 10921350320,
+			SwimIdle = 10921353442,
+			Swim = 10921352344,
+			Idle = 10921344533,
+			Idle2 = 10921345304,
+			Climb = 10921343576
+		}, ["Mage"] = {
+			Walk = 10921152678,
+			Run = 10921148209,
+			Jump = 10921149743,
+			Fall = 10921148939,
+			SwimIdle = 10921151661,
+			Swim = 10921150788,
+			Idle = 10921144709,
+			Idle2 = 10921145797,
+			Climb = 10921143404
+		}, ["Catwalk Glam"] = {
+			Walk = 109168724482748,
+			Run = 81024476153754,
+			Jump = 116936326516985,
+			Fall = 92294537340807,
+			SwimIdle = 98854111361360,
+			Swim = 134591743181628,
+			Idle = 133806214992291,
+			Idle2 = 94970088341563,
+			Climb = 119377220967554
+		}, ["Astronaut"] = {
+			Walk = 10921046031,
+			Run = 10921039308,
+			Jump = 10921042494,
+			Fall = 10921040576,
+			SwimIdle = 10921045006,
+			Swim = 10921044000,
+			Idle = 10921034824,
+			Idle2 = 10921036806,
+			Climb = 10921032124
+		}, ['Wicked "Dancing Through Life"'] = {
+			Walk = 73718308412641,
+			Run = 135515454877967,
+			Jump = 78508480717326,
+			Fall = 78147885297412,
+			SwimIdle = 129183123083281,
+			Swim = 110657013921774,
+			Idle = 92849173543269,
+			Idle2 = 132238900951109,
+			Climb = 129447497744818
+		}, ["Werewolf"] = {
+			Walk = 10921342074,
+			Run = 10921336997,
+			Fall = 10921337907,
+			SwimIdle = 10921341319,
+			Swim = 10921340419,
+			Idle = 10921330408,
+			Idle2 = 10921333667,
+			Climb = 10921329322
+		}, ["Superhero"] = {
+			Walk = 10921298616,
+			Run = 10921291831,
+			Jump = 10921294559,
+			Fall = 10921293273,
+			SwimIdle = 10921297391,
+			Swim = 10921295495,
+			Idle = 10921288909,
+			Idle2 = 10921290167,
+			Climb = 10921286911
+		}, ["Toy"] = {
+			Walk = 10921312010,
+			Run = 10921306285,
+			Jump = 10921308158,
+			Fall = 10921307241,
+			SwimIdle = 10921310341,
+			Swim = 10921309319,
+			Idle = 10921301576,
+			Climb = 10921300839
+		}, ["No Boundaries"] = {
+			Walk = 18747074203,
+			Run = 18747070484,
+			Jump = 18747069148,
+			Fall = 18747062535,
+			SwimIdle = 18747071682,
+			Swim = 18747073181,
+			Idle = 18747067405,
+			Idle2 = 18747063918,
+			Climb = 18747060903
+		}, ["NFL"] = {
+			Walk = 110358958299415,
+			Run = 117333533048078,
+			Jump = 119846112151352,
+			Fall = 129773241321032,
+			SwimIdle = 79090109939093,
+			Swim = 132697394189921,
+			Idle = 92080889861410,
+			Idle2 = 74451233229259,
+			Climb = 134630013742019
+		}, ["Amazon Unboxed"] = {
+			Walk = 90478085024465,
+			Run = 134824450619865,
+			Jump = 121454505477205,
+			Fall = 94788218468396,
+			SwimIdle = 129126268464847,
+			Swim = 105962919001086,
+			Idle = 98281136301627,
+			Climb = 121145883950231
+		}, ["Vampire"] = {
+			Walk = 10921326949,
+			Run = 10921320299,
+			Jump = 10921322186,
+			Fall = 10921321317,
+			SwimIdle = 10921325443,
+			Swim = 10921324408,
+			Idle = 10921315373,
+			Climb = 10921314188
+		}, ["Ninja"] = {
+			Walk = 656121766,
+			Run = 656118852,
+			Jump = 656117878,
+			Fall = 656115606,
+			SwimIdle = 656121397,
+			Swim = 656119721,
+			Idle = 656117400,
+			Idle2 = 656118341,
+			Climb = 656114359
+		}, ["Robot"] = {
+			Walk = 616095330,
+			Run = 616091570,
+			Jump = 616090535,
+			Fall = 616087089,
+			SwimIdle = 616094091,
+			Swim = 616092998,
+			Idle = 616088211,
+			Idle2 = 616089559,
+			Climb = 616086039
+		}, ["Levitation"] = {
+			Walk = 616013216,
+			Run = 616010382,
+			Jump = 616008936,
+			Fall = 616005863,
+			SwimIdle = 616012453,
+			Swim = 616011509,
+			Idle = 616006778,
+			Idle2 = 616008087,
+			Climb = 616003713
+		}, ["Stylish"] = {
+			Walk = 616146177,
+			Run = 616140816,
+			Jump = 616139451,
+			Fall = 616134815,
+			SwimIdle = 616144772,
+			Swim = 616143378,
+			Idle = 616136790,
+			Idle2 = 616138447,
+			Climb = 616133594
+		}, ["Bubbly"] = {
+			Walk = 910034870,
+			Run = 910025107,
+			Jump = 910016857,
+			Fall = 910001910,
+			SwimIdle = 910030921,
+			Swim = 910028158,
+			Idle = 910004836,
+			Idle2 = 910009958,
+			Climb = 909997997
+		}, ["Cartoon"] = {
+			Walk = 742640026,
+			Run = 742638842,
+			Jump = 742637942,
+			Fall = 742637151,
+			SwimIdle = 742639812,
+			Swim = 742639220,
+			Idle = 742637544,
+			Idle2 = 742638445,
+			Climb = 742636889
+		} }
 
-    local DEFAULT_ANIMATIONS = {
-        Idle = 507766666, Idle2 = 507766951, Walk = 507777826,
-        Run = 507767714, Jump = 507765000, Climb = 507765644,
-        Fall = 507767968, Swim = 507784897, SwimIdle = 507785072,
-    }
+	local DEFAULT_ANIMATIONS = {
+		Idle = 507766666, Idle2 = 507766951, Walk = 507777826,
+		Run = 507767714, Jump = 507765000, Climb = 507765644,
+		Fall = 507767968, Swim = 507784897, SwimIdle = 507785072,
+	}
 
 	local function clearAllAnimations()
 		local char = player.Character
@@ -8958,17 +9446,17 @@ do
 			return
 		end
 
-        local animator = hum:FindFirstChildOfClass("Animator")
-        local tracks = animator and animator:GetPlayingAnimationTracks() or hum:GetPlayingAnimationTracks()
-        for _, track in ipairs(tracks) do
-            track:Stop(0)
-            track:Destroy()
-        end
+		local animator = hum:FindFirstChildOfClass("Animator")
+		local tracks = animator and animator:GetPlayingAnimationTracks() or hum:GetPlayingAnimationTracks()
+		for _, track in ipairs(tracks) do
+			track:Stop(0)
+			track:Destroy()
+		end
 
 		task.wait(0.1)
 	end
 
-    local animationApplying = false
+	local animationApplying = false
 	local function applyCustomAnims(customData)
 		if not customData then
 			return
@@ -8979,11 +9467,11 @@ do
 			return
 		end
 
-        animationApplying = true
+		animationApplying = true
 		clearAllAnimations()
 		local animate = char:FindFirstChild("Animate")
 		if not animate then
-            animationApplying = false
+			animationApplying = false
 			return
 		end
 
@@ -9043,7 +9531,7 @@ do
 		updateAnimation("swimidle", "SwimIdle", customData.SwimIdle or customData.Swim)
 		task.wait(0.1)
 		animate.Disabled = false
-        animationApplying = false
+		animationApplying = false
 	end
 
 	local nexvyrAnimationWorkerRunning = false
@@ -9162,54 +9650,54 @@ do
 	})
 
 	nexvyrRestoreRealAnims = function()
-        animacionActualActiva = nil
-        applyCustomAnims(misAnimacionesOriginales or DEFAULT_ANIMATIONS)
-    end
+		animacionActualActiva = nil
+		applyCustomAnims(misAnimacionesOriginales or DEFAULT_ANIMATIONS)
+	end
 
-    Session.Cleanups:Add(function()
-        if animacionActualActiva or animationApplying then nexvyrRestoreRealAnims() end
-    end)
+	Session.Cleanups:Add(function()
+		if animacionActualActiva or animationApplying then nexvyrRestoreRealAnims() end
+	end)
 
-    Tabs.Animaciones:Button({
-        Title = "Restaurar Default",
-        Callback = function() Session.Spawn(nexvyrRestoreRealAnims) end,
-    })
+	Tabs.Animaciones:Button({
+		Title = "Restaurar Default",
+		Callback = function() Session.Spawn(nexvyrRestoreRealAnims) end,
+	})
 
 	Tabs.Animaciones:Space()
 	Tabs.Animaciones:Divider()
 	Tabs.Animaciones:Space()
 	Tabs.Animaciones:Section({ Title = "Mezclador de Animaciones", Icon = "layers" })
-    local mixParts = {}
-    local mixFields = {
-        { Key = "Idle", Title = "Reposo", Fields = { "Idle", "Idle2" } },
-        { Key = "Walk", Title = "Caminar", Fields = { "Walk" } },
-        { Key = "Run", Title = "Correr", Fields = { "Run" } },
-        { Key = "Jump", Title = "Saltar", Fields = { "Jump" } },
-        { Key = "Fall", Title = "Caer", Fields = { "Fall" } },
-        { Key = "Climb", Title = "Escalar", Fields = { "Climb" } },
-    }
-    for _, descriptor in ipairs(mixFields) do
-        local key = descriptor.Key
-        mixParts[key] = "Ninguno"
-        Tabs.Animaciones:Dropdown({
-            Title = descriptor.Title,
-            Values = animList,
-            Value = "Ninguno",
-            Callback = function(value) mixParts[key] = value end,
-        })
-    end
+	local mixParts = {}
+	local mixFields = {
+		{ Key = "Idle", Title = "Reposo", Fields = { "Idle", "Idle2" } },
+		{ Key = "Walk", Title = "Caminar", Fields = { "Walk" } },
+		{ Key = "Run", Title = "Correr", Fields = { "Run" } },
+		{ Key = "Jump", Title = "Saltar", Fields = { "Jump" } },
+		{ Key = "Fall", Title = "Caer", Fields = { "Fall" } },
+		{ Key = "Climb", Title = "Escalar", Fields = { "Climb" } },
+	}
+	for _, descriptor in ipairs(mixFields) do
+		local key = descriptor.Key
+		mixParts[key] = "Ninguno"
+		Tabs.Animaciones:Dropdown({
+			Title = descriptor.Title,
+			Values = animList,
+			Value = "Ninguno",
+			Callback = function(value) mixParts[key] = value end,
+		})
+	end
 
 	Tabs.Animaciones:Button({
 		Title = "Combinar y Aplicar",
 		Callback = function()
 			Session.Spawn(function()
-                local customMix = {}
-                for _, descriptor in ipairs(mixFields) do
-                    local pack = animationData[mixParts[descriptor.Key]]
-                    if pack then
-                        for _, field in ipairs(descriptor.Fields) do customMix[field] = pack[field] end
-                    end
-                end
+				local customMix = {}
+				for _, descriptor in ipairs(mixFields) do
+					local pack = animationData[mixParts[descriptor.Key]]
+					if pack then
+						for _, field in ipairs(descriptor.Fields) do customMix[field] = pack[field] end
+					end
+				end
 
 				local hasValues = false
 				for _, v in pairs(customMix) do
@@ -9227,7 +9715,7 @@ do
 			end)
 		end
 	})
-	end
+end
 
 
 local KillSoundVolume = 1
@@ -9246,7 +9734,6 @@ ReloadSoundPlayer.Name = "NexvyrReloadSound"
 ReloadSoundPlayer.Volume = 1
 ReloadSoundPlayer.Looped = false
 ReloadSoundPlayer.Parent = SoundService
-
 
 do
 	local ContentProvider = game:GetService("ContentProvider")
@@ -9942,8 +10429,6 @@ do
 	}, function()
 		return KillSoundVolume
 	end)
-
-
 end
 
 
@@ -10218,7 +10703,6 @@ end
 local KorbloxEnabled = false
 local HeadlessEnabled = false
 local applyKorblox, removeKorblox, setHeadless
-
 
 do
 	local KORBLOX_RIGHT_LEG_ASSET = 139607718
@@ -10536,14 +11020,11 @@ do
 	}, function()
 		return KorbloxEnabled
 	end)
-
-
 end
 
 
 Tabs.Identidad:Section({ Title = "identidad falsa", Icon = "contact" })
 local updateSystem
-
 
 do
 	local function safeReplace(str, find, replace)
@@ -10562,10 +11043,10 @@ do
 	local isActive = false
 	local TEXT_CLASSES = { TextLabel = true, TextBox = true, TextButton = true }
 	local scanId = 0
-    local nameSession = 0
-    local refreshRequest = 0
-    local characterConnections = {}
-    local playerConnections = {}
+	local nameSession = 0
+	local refreshRequest = 0
+	local characterConnections = {}
+	local playerConnections = {}
 	local function isTextObject(v)
 		return TEXT_CLASSES[v.ClassName] == true
 	end
@@ -10782,9 +11263,9 @@ do
 	end
 
 	local function quickRefresh()
-        refreshRequest += 1
-        local myRefresh = refreshRequest
-        local myScan = scanId
+		refreshRequest += 1
+		local myRefresh = refreshRequest
+		local myScan = scanId
 		local list = {}
 		for v in pairs(watchedTexts) do
 			list[#list + 1] = v
@@ -10816,7 +11297,7 @@ do
 		end
 
 		if isTextObject(obj) then
-            local sessionId = nameSession
+			local sessionId = nameSession
 			Session.Spawn(function()
 				if not isActive or sessionId ~= nameSession or not obj.Parent then
 					return
@@ -10833,7 +11314,7 @@ do
 	end
 
 	local function applyHumanoidNames()
-        local list = Session.Players()
+		local list = Session.Players()
 		for _, p in ipairs(list) do
 			local char = p.Character
 			local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -10873,37 +11354,37 @@ do
 			table.insert(visualConnections, Session.Connect(coreGui.DescendantAdded, onAdded))
 		end)
 
-        local function hookCharacter(p, initial)
-            local sessionId = nameSession
-            local function bind(char, initialScan)
-                if not isActive or sessionId ~= nameSession or p.Character ~= char or not p.Parent then return end
-                ConnectionManager.CleanupList(characterConnections[p])
-                local connections = ConnectionManager.newList()
-                characterConnections[p] = connections
-                if not isActive or not char then return end
-                connections[1] = Session.Connect(char.DescendantAdded, onAdded)
-                if not initialScan then
-                    for _, descendant in ipairs(char:GetDescendants()) do
-                        if isTextObject(descendant) then onAdded(descendant) end
-                    end
-                end
-                local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
-                if not hum or not isActive or sessionId ~= nameSession or p.Character ~= char then return end
-                if humanoidOriginals[hum] == nil then humanoidOriginals[hum] = hum.DisplayName end
-                local fake = fakeFor(p)
-                if hum.DisplayName ~= fake then hum.DisplayName = fake end
-            end
-            playerConnections[p] = ConnectionManager.newList({
-                Session.Connect(p.CharacterAdded, bind),
-                Session.Connect(p.CharacterRemoving, function()
-                    ConnectionManager.CleanupList(characterConnections[p])
-                    characterConnections[p] = nil
-                end),
-            })
-            if p.Character then Session.Spawn(bind, p.Character, initial) end
-        end
+		local function hookCharacter(p, initial)
+			local sessionId = nameSession
+			local function bind(char, initialScan)
+				if not isActive or sessionId ~= nameSession or p.Character ~= char or not p.Parent then return end
+				ConnectionManager.CleanupList(characterConnections[p])
+				local connections = ConnectionManager.newList()
+				characterConnections[p] = connections
+				if not isActive or not char then return end
+				connections[1] = Session.Connect(char.DescendantAdded, onAdded)
+				if not initialScan then
+					for _, descendant in ipairs(char:GetDescendants()) do
+						if isTextObject(descendant) then onAdded(descendant) end
+					end
+				end
+				local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+				if not hum or not isActive or sessionId ~= nameSession or p.Character ~= char then return end
+				if humanoidOriginals[hum] == nil then humanoidOriginals[hum] = hum.DisplayName end
+				local fake = fakeFor(p)
+				if hum.DisplayName ~= fake then hum.DisplayName = fake end
+			end
+			playerConnections[p] = ConnectionManager.newList({
+				Session.Connect(p.CharacterAdded, bind),
+				Session.Connect(p.CharacterRemoving, function()
+					ConnectionManager.CleanupList(characterConnections[p])
+					characterConnections[p] = nil
+				end),
+			})
+			if p.Character then Session.Spawn(bind, p.Character, initial) end
+		end
 
-        for _, p in ipairs(Session.Players()) do hookCharacter(p, true) end
+		for _, p in ipairs(Session.Players()) do hookCharacter(p, true) end
 
 		local function playersChanged()
 			if not isActive then
@@ -10912,7 +11393,7 @@ do
 
 			rebuildPairs()
 			pcall(applyHumanoidNames)
-            Session.Spawn(quickRefresh)
+			Session.Spawn(quickRefresh)
 		end
 
 		table.insert(visualConnections, Session.Connect(Players.PlayerAdded, function(p)
@@ -10920,16 +11401,16 @@ do
 			playersChanged()
 		end))
 
-        table.insert(visualConnections, Session.Connect(Players.PlayerRemoving, function(p)
-            ConnectionManager.CleanupList(playerConnections[p])
-            ConnectionManager.CleanupList(characterConnections[p])
-            playerConnections[p], characterConnections[p], fakeNames[p] = nil, nil, nil
-            Session.Defer(playersChanged)
-        end))
+		table.insert(visualConnections, Session.Connect(Players.PlayerRemoving, function(p)
+			ConnectionManager.CleanupList(playerConnections[p])
+			ConnectionManager.CleanupList(characterConnections[p])
+			playerConnections[p], characterConnections[p], fakeNames[p] = nil, nil, nil
+			Session.Defer(playersChanged)
+		end))
 	end
 
 	local function startHumanoidLoop()
-        local sessionId = nameSession
+		local sessionId = nameSession
 		Session.Spawn(function()
 			while isActive and sessionId == nameSession and Session.Active do
 				pcall(applyHumanoidNames)
@@ -10942,26 +11423,26 @@ do
 		if fakeNameEnabled then
 			if not isActive then
 				isActive = true
-                nameSession += 1
+				nameSession += 1
 				table.clear(fakeNames)
 				fakeCounter = 0
 				rebuildPairs()
 				connectWatchers()
 				startHumanoidLoop()
-                Session.Spawn(fullScan)
+				Session.Spawn(fullScan)
 			else
 				rebuildPairs()
-                Session.Spawn(quickRefresh)
+				Session.Spawn(quickRefresh)
 			end
 		elseif isActive then
 			isActive = false
-            nameSession += 1
-            scanId += 1
-            ConnectionManager.CleanupList(visualConnections)
-            for _, connections in pairs(characterConnections) do ConnectionManager.CleanupList(connections) end
-            for _, connections in pairs(playerConnections) do ConnectionManager.CleanupList(connections) end
-            table.clear(characterConnections)
-            table.clear(playerConnections)
+			nameSession += 1
+			scanId += 1
+			ConnectionManager.CleanupList(visualConnections)
+			for _, connections in pairs(characterConnections) do ConnectionManager.CleanupList(connections) end
+			for _, connections in pairs(playerConnections) do ConnectionManager.CleanupList(connections) end
+			table.clear(characterConnections)
+			table.clear(playerConnections)
 			table.clear(watchedTexts)
 			for v, data in pairs(originalData) do
 				if v and v.Parent and v.Text ~= data.Text then
@@ -10989,17 +11470,15 @@ do
 	}, function()
 		return fakeNameEnabled
 	end)
-
-
 end
 
 
 do
 	Session.Spawn(function()
 		task.wait(0.3)
-        local ranks = {}
-        for index, key in ipairs({ "GfxNoche", "GfxAtardecer", "GfxSinVida", "GfxFinal", "GfxSkype", "GfxAntiLag", "DropFloatButtons", "EmoteSelected", "TogFloatButtons", "TogEmoteSpam", "DropAutoShootPart", "DropSilentAimPart", "TogSilentAimManual", "TogAutoShoot", "TogAutoShootAgr", "TogEquipGun", "ColEsp", "TogEspGl", "TogEspBox", "TogEspName", "TogEsp", "SliHitboxSize", "ColHitbox", "TogHitboxInvisible", "TogHitbox", "TogKillAll", "TogInvisible", "TogAntiInvisible", "SliSpeed", "SliJumpPower", "SliFly", "SliNoclip", "TogNoclip", "TogSpeed", "TogInfJump", "TogFly", "TogAutoFarmEvent", "DropDuelType", "DropPlatformRow", "TogAutoTPMain", "TogAutoTPAlt", "TogEfectos", "DropEfecto", "TogVerFundador", "TogVerMod", "TogTelaMov", "DropKillSound", "DropShootSound", "SliKillSoundVolume", "TogKillSound", "TogShootReload", "TogHeadless", "TogKorblox", "TogFakeName" }) do ranks[key] = index end
-        table.sort(Persist.Order, function(a, b) return (ranks[a] or math.huge) < (ranks[b] or math.huge) end)
+		local ranks = {}
+		for index, key in ipairs({ "GfxNoche", "GfxAtardecer", "GfxSinVida", "GfxFinal", "GfxSkype", "GfxAntiLag", "DropFloatButtons", "EmoteSelected", "TogFloatButtons", "TogEmoteSpam", "DropAutoShootPart", "DropSilentAimPart", "TogSilentAimManual", "TogAutoShoot", "TogAutoShootAgr", "TogEquipGun", "ColEsp", "TogEspGl", "TogEspBox", "TogEspName", "TogEsp", "SliHitboxSize", "ColHitbox", "TogHitboxInvisible", "TogHitbox", "TogKillAll", "TogInvisible", "TogAntiInvisible", "SliSpeed", "SliJumpPower", "SliFly", "SliNoclip", "TogNoclip", "TogSpeed", "TogInfJump", "TogFly", "TogAutoFarmEvent", "DropDuelType", "DropPlatformRow", "TogAutoTPMain", "TogAutoTPAlt", "TogEfectos", "DropEfecto", "TogVerFundador", "TogVerMod", "TogTelaMov", "DropKillSound", "DropShootSound", "SliKillSoundVolume", "TogKillSound", "TogShootReload", "TogHeadless", "TogKorblox", "TogFakeName" }) do ranks[key] = index end
+		table.sort(Persist.Order, function(a, b) return (ranks[a] or math.huge) < (ranks[b] or math.huge) end)
 		local data = Persist.Data
 		Persist.Loading = true
 		if Persist.AutoSave and type(data) == "table" and type(data.Values) == "table" then
@@ -11019,25 +11498,25 @@ do
 
 		Persist.Loading = false
 		Persist.Ready = true
-        Window:FinishInitialization(Tabs.Inicio)
-        Persist.Save(true)
-        Session.Spawn(function()
-            local lastPrune = os.clock()
-            while Session.Active and not Session.Closing do
-                task.wait(1)
-                if not Session.Active or Session.Closing then break end
-                local now = os.clock()
-                if Persist.Dirty and now - Persist.DirtyAt >= Persist.Debounce then
-                    Persist.Save()
-                elseif not Persist.Dirty and now - Persist.LastWrite >= Persist.TimeInterval then
-                    Persist.Save(false, true)
-                end
-                if now - lastPrune >= 30 then
-                    Session.Prune()
-                    lastPrune = now
-                end
-            end
-        end)
+		Window:FinishInitialization(Tabs.Inicio)
+		Persist.Save(true)
+		Session.Spawn(function()
+			local lastPrune = os.clock()
+			while Session.Active and not Session.Closing do
+				task.wait(1)
+				if not Session.Active or Session.Closing then break end
+				local now = os.clock()
+				if Persist.Dirty and now - Persist.DirtyAt >= Persist.Debounce then
+					Persist.Save()
+				elseif not Persist.Dirty and now - Persist.LastWrite >= Persist.TimeInterval then
+					Persist.Save(false, true)
+				end
+				if now - lastPrune >= 30 then
+					Session.Prune()
+					lastPrune = now
+				end
+			end
+		end)
 
 		Session.Connect(Players.PlayerRemoving, function(p)
 			if p == player then
