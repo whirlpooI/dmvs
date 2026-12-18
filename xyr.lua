@@ -457,7 +457,6 @@ local nexvyrInvisRestore
 local nexvyrCreadoresPause
 local nexvyrInvisSettleUntil = 0
 local nexvyrRestoreRealAnims
-local nexvyrAntiInvisibleStatus
 local FovCfg = { mostrar = false, ocultar = false, radio = 300, forma = "Circular", color = Color3.fromRGB(255, 255, 255) }
 local KnifeSK = { on = false, tp = true, wall = true, cache = nil, t = 0, capturado = nil }
 
@@ -6555,79 +6554,6 @@ UIElements.TogInvisible = Persist.Control(Tabs.Invisible, "Toggle", "TogInvisibl
 end)
 
 do
-	local antiActive = false
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.RespectCanCollide = false
-	local filterStamp = 0
-	local UP = Vector3.new(0, 150, 0)
-	local DOWN = Vector3.new(0, -14, 0)
-	local STEP_NAME = "NexvyrAntiInvisible"
-	local function refreshFilter()
-		local list = {}
-		for _, p in ipairs(Session.Players()) do
-			if p.Character then
-				list[#list + 1] = p.Character
-			end
-		end
-
-		params.FilterDescendantsInstances = list
-	end
-
-	local function fix()
-		if not antiActive then
-			return
-		end
-
-		local now = os.clock()
-		if now - filterStamp > 0.25 then
-			filterStamp = now
-			refreshFilter()
-		end
-
-		for _, p in ipairs(Session.Players()) do
-			if p ~= player then
-				local ch = p.Character
-				local root = ch and ch:FindFirstChild("HumanoidRootPart")
-				local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-				if root and hum and hum.Health > 0 then
-					local pos = root.Position
-					if not workspace:Raycast(pos, DOWN, params) then
-						local ceiling = workspace:Raycast(pos, UP, params)
-						if ceiling then
-							local lift = ceiling.Distance > 50 and 100 or 40
-							root.CFrame = root.CFrame + Vector3.new(0, lift, 0)
-						end
-					end
-				end
-			end
-		end
-	end
-
-	UIElements.TogAntiInvisible = Persist.Control(Tabs.Invisible, "Toggle", "TogAntiInvisible", {
-		Title = "Anti-invisible",
-		Value = false,
-		Callback = function(Value)
-			antiActive = Value
-			pcall(function()
-				Session.Unbind(STEP_NAME)
-			end)
-
-			if Value then
-				filterStamp = 0
-				Session.Bind(STEP_NAME, Enum.RenderPriority.Camera.Value - 1, fix)
-			end
-		end
-	}, function()
-		return antiActive
-	end)
-
-	nexvyrAntiInvisibleStatus = function()
-		return antiActive
-	end
-end
-
-do
 	local invisState = {
 		Enabled = false,
 		Session = 0,
@@ -6847,16 +6773,11 @@ do
 	local FLY_PITCH_DEAD = math.rad(15)
 	local FLY_LEAN = 35
 	local FLY_ROLL = 25
-	local NOCLIP_SPEED = 30
-	local NOCLIP_ACCEL = 14
-	local NOCLIP_BRAKE = 20
 	local NOCLIP_TURN = 14
 	local NOCLIP_MAX_FALL = 120
-	local NOCLIP_DT = 1 / 350
 	local flyConn, speedConn, jumpConn, requestConn
-	local noclipConn, noclipStepConn
+	local noclipStepConn
 	local noclipPos, noclipRoot, noclipRot
-	local noclipVel = Vector3.zero
 	local noclipVy = 0
 	local noclipAutoRotate
 	local flyVel = Vector3.zero
@@ -6942,7 +6863,7 @@ do
 
 		local tick = makeAccumulator(function(dt)
 			local hum, root = getChar()
-			if not hum or not root or hum.Health <= 0 or flyConn or noclipConn or hum.Sit then
+			if not hum or not root or hum.Health <= 0 or flyConn or noclipStepConn or hum.Sit then
 				speedVel = Vector3.zero
 				return
 			end
@@ -6994,7 +6915,7 @@ do
 
 		local tick = makeAccumulator(function(dt)
 			local hum, root = getChar()
-			if not hum or not root or hum.Health <= 0 or flyConn or noclipConn then
+			if not hum or not root or hum.Health <= 0 or flyConn or noclipStepConn then
 				jumpVel = 0
 				return
 			end
@@ -7177,17 +7098,11 @@ do
 	end
 
 	local function SetNoclip(state)
-		if noclipConn then
-			noclipConn:Disconnect()
-			noclipConn = nil
-		end
-
 		if noclipStepConn then
 			noclipStepConn:Disconnect()
 			noclipStepConn = nil
 		end
 
-		noclipVel = Vector3.zero
 		restoreNoclipCollisions()
 		if not state then
 			return
@@ -7221,35 +7136,6 @@ do
 					part.CanCollide = false
 				end
 			end
-		end)
-
-		local tick = makeAccumulator(function(dt)
-			if flyConn then
-				noclipVel = Vector3.zero
-				return
-			end
-
-			local hum, root = getChar()
-			if not hum or not root or hum.Health <= 0 or hum.Sit then
-				noclipVel = Vector3.zero
-				return
-			end
-
-			local extra = math.max(NOCLIP_SPEED - hum.WalkSpeed, 0)
-			local target = hum.MoveDirection * extra
-			local moving = target.Magnitude > 0.01
-			local rate = moving and NOCLIP_ACCEL or NOCLIP_BRAKE
-			noclipVel = noclipVel:Lerp(target, 1 - math.exp(-rate * dt))
-			if not moving and noclipVel.Magnitude < 0.05 then
-				noclipVel = Vector3.zero
-				return
-			end
-
-			root.CFrame = root.CFrame + noclipVel * dt
-		end, NOCLIP_DT)
-
-		noclipConn = Session.Connect(RunService.Heartbeat, function(dt)
-			tick(dt)
 		end)
 	end
 
@@ -7325,7 +7211,7 @@ do
 			SetNoclip(state)
 		end
 	}, function()
-		return noclipConn ~= nil
+		return noclipStepConn ~= nil
 	end)
 end
 
@@ -9042,10 +8928,6 @@ do
 		if nexvyrCreadoresPause then
 			nexvyrCreadoresPause(true)
 		end
-		pcall(function()
-			Session.Unbind("NexvyrAntiInvisible")
-		end)
-
 		if Persist.TelaCleanup then
 			pcall(Persist.TelaCleanup)
 		end
@@ -11430,7 +11312,7 @@ do
 	Session.Spawn(function()
 		task.wait(0.3)
 		local ranks = {}
-		for index, key in ipairs({ "GfxNoche", "GfxAtardecer", "GfxSinVida", "GfxFinal", "GfxSkype", "GfxAntiLag", "DropFloatButtons", "EmoteSelected", "TogFloatButtons", "TogEmoteSpam", "DropAutoShootPart", "DropSilentAimPart", "TogSilentAimManual", "TogAutoShoot", "TogAutoShootAgr", "TogEquipGun", "ColEsp", "TogEspGl", "TogEspBox", "TogEspName", "TogEsp", "SliHitboxSize", "ColHitbox", "TogHitboxInvisible", "TogHitbox", "TogKillAll", "TogInvisible", "TogAntiInvisible", "SliSpeed", "SliJumpPower", "SliFly", "SliNoclip", "TogNoclip", "TogSpeed", "TogInfJump", "TogFly", "TogAutoFarmEvent", "DropDuelType", "DropPlatformRow", "TogAutoTPMain", "TogAutoTPAlt", "TogEfectos", "DropEfecto", "TogVerFundador", "TogVerMod", "TogTelaMov", "DropKillSound", "DropShootSound", "SliKillSoundVolume", "TogKillSound", "TogShootReload", "TogHeadless", "TogKorblox", "TogFakeName" }) do ranks[key] = index end
+		for index, key in ipairs({ "GfxNoche", "GfxAtardecer", "GfxSinVida", "GfxFinal", "GfxSkype", "GfxAntiLag", "DropFloatButtons", "EmoteSelected", "TogFloatButtons", "TogEmoteSpam", "DropAutoShootPart", "DropSilentAimPart", "TogSilentAimManual", "TogAutoShoot", "TogAutoShootAgr", "TogEquipGun", "ColEsp", "TogEspGl", "TogEspBox", "TogEspName", "TogEsp", "SliHitboxSize", "ColHitbox", "TogHitboxInvisible", "TogHitbox", "TogKillAll", "TogInvisible", "SliSpeed", "SliJumpPower", "SliFly", "SliNoclip", "TogNoclip", "TogSpeed", "TogInfJump", "TogFly", "TogAutoFarmEvent", "DropDuelType", "DropPlatformRow", "TogAutoTPMain", "TogAutoTPAlt", "TogEfectos", "DropEfecto", "TogVerFundador", "TogVerMod", "TogTelaMov", "DropKillSound", "DropShootSound", "SliKillSoundVolume", "TogKillSound", "TogShootReload", "TogHeadless", "TogKorblox", "TogFakeName" }) do ranks[key] = index end
 		table.sort(Persist.Order, function(a, b) return (ranks[a] or math.huge) < (ranks[b] or math.huge) end)
 		local data = Persist.Data
 		Persist.Loading = true
