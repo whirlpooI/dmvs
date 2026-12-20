@@ -446,7 +446,8 @@ end
 local nexvyrUpdateTargetFeatures
 local nexvyrRefreshTargetMonitor
 local nexvyrSetAimTarget
-local nexvyrStartAimWorker
+local nexvyrStartAutoShootWorker
+local nexvyrStartSilentAimWorker
 local nexvyrStartEquipWorker
 local nexvyrStartESPWorker
 local nexvyrStartHitboxWorker
@@ -457,6 +458,7 @@ local nexvyrInvisRestore
 local nexvyrCreadoresPause
 local nexvyrInvisSettleUntil = 0
 local nexvyrRestoreRealAnims
+local nexvyrAntiInvisibleStatus
 local FovCfg = { mostrar = false, ocultar = false, radio = 300, forma = "Circular", color = Color3.fromRGB(255, 255, 255) }
 local KnifeSK = { on = false, tp = true, wall = true, cache = nil, t = 0, capturado = nil }
 
@@ -521,7 +523,7 @@ end
 if not Session.Active or Session.Closing then return end
 
 local Window = Library:CreateWindow({
-	Title = "NEXVYRHUB | DUELS [v4.1]",
+	Title = "NEXVYRHUB | DUELS [v4.2]",
 	Author = "By 7.dui🇲🇽",
 	Style = "Pegasus",
 	Animations = false,
@@ -4347,6 +4349,10 @@ do
 		if escaneando or (remotoMatar and remotoMatar.Parent) then
 			return
 		end
+		if KnifeSK.capturado and KnifeSK.capturado.Parent then
+			remotoMatar = KnifeSK.capturado
+			return
+		end
 		if not (getgc and debug and debug.getconstants and debug.getupvalues) then
 			return
 		end
@@ -4355,10 +4361,11 @@ do
 		ultimoEscaneoGC = os.clock()
 		task.spawn(function()
 			pcall(function()
-				local lista = getgc(true)
+				local lista = getgc(false)
+				local inicioRebanada = os.clock()
 				for i = 1, #lista do
 					local f = lista[i]
-					if type(f) == "function" and not (isexecutorclosure and isexecutorclosure(f)) then
+					if type(f) == "function" and not (isexecutorclosure and isexecutorclosure(f)) and (not islclosure or islclosure(f)) then
 						local okc, consts = pcall(debug.getconstants, f)
 						if okc and type(consts) == "table" then
 							local tiene = false
@@ -4382,8 +4389,9 @@ do
 							end
 						end
 					end
-					if i % 250 == 0 then
+					if i % 20 == 0 and os.clock() - inicioRebanada > 0.003 then
 						task.wait()
+						inicioRebanada = os.clock()
 					end
 				end
 			end)
@@ -4472,20 +4480,146 @@ do
 		return KnifeSK.cache
 	end
 
+	local silentManualCuchillo = false
+	local autoLanzarCuchillo = false
+	local function sincronizarKnifeOn()
+		KnifeSK.on = silentManualCuchillo or autoLanzarCuchillo
+		KnifeSK.cache, KnifeSK.t = nil, 0
+		if KnifeSK.on then
+			KnifeSK.preparar()
+		end
+		if nexvyrUpdateTargetFeatures then
+			nexvyrUpdateTargetFeatures()
+		end
+	end
+
 	UIElements.TogSilentCuchillo = Persist.Control(Tabs.AimKnife, "Toggle", "TogSilentCuchillo", {
 		Title = "Silent Aim con cuchillo",
 		Callback = function(Value)
-			KnifeSK.on = Value == true
-			KnifeSK.cache, KnifeSK.t = nil, 0
-			if KnifeSK.on then
-				KnifeSK.preparar()
+			silentManualCuchillo = Value == true
+			sincronizarKnifeOn()
+		end
+	}, function()
+		return silentManualCuchillo
+	end)
+
+	local autoLanzarCorriendo = false
+	local CAS = game:GetService("ContextActionService")
+	local accionLanzar
+	local function buscarAccionLanzar()
+		if accionLanzar and CAS:GetButton(accionLanzar) then
+			return accionLanzar
+		end
+
+		accionLanzar = nil
+		local okInfo, info = pcall(function()
+			return CAS:GetAllBoundActionInfo()
+		end)
+		if not (okInfo and type(info) == "table") then
+			return nil
+		end
+
+		local candidata
+		for nombre, datos in pairs(info) do
+			local texto = (tostring(nombre) .. " " .. tostring(type(datos) == "table" and datos.title or "")):lower()
+			local tieneBoton = CAS:GetButton(nombre) ~= nil
+			if tieneBoton then
+				if texto:find("throw", 1, true) or texto:find("lanz", 1, true) or texto:find("toss", 1, true) then
+					accionLanzar = nombre
+					return nombre
+				end
+
+				if not (texto:find("slash", 1, true) or texto:find("jump", 1, true) or texto:find("salt", 1, true) or texto:find("reload", 1, true) or texto:find("shoot", 1, true) or texto:find("fire", 1, true)) then
+					candidata = candidata or nombre
+				end
 			end
-			if nexvyrUpdateTargetFeatures then
-				nexvyrUpdateTargetFeatures()
+		end
+
+		accionLanzar = candidata
+		return accionLanzar
+	end
+
+	local function lanzarCuchillo(arma, char)
+		local nombre = buscarAccionLanzar()
+		if nombre then
+			local okInput, entrada = pcall(Instance.new, "InputObject")
+			if okInput and entrada then
+				local okCall = pcall(function()
+					CAS:CallFunction(nombre, Enum.UserInputState.Begin, entrada)
+				end)
+				task.wait(0.05)
+				pcall(function()
+					CAS:CallFunction(nombre, Enum.UserInputState.End, entrada)
+				end)
+				if okCall then
+					return
+				end
+			end
+		end
+
+		pcall(function()
+			arma:Activate()
+			Session.Delay(0.05, function()
+				if arma.Parent == char then
+					arma:Deactivate()
+				end
+			end)
+		end)
+	end
+	local function iniciarAutoLanzar()
+		if autoLanzarCorriendo then
+			return
+		end
+
+		autoLanzarCorriendo = true
+		Session.Spawn(function()
+			while autoLanzarCuchillo do
+				task.wait(0.1)
+				if not autoLanzarCuchillo then
+					break
+				end
+
+				if KnifeSK.on and not estaEnLobby() then
+					local char = player.Character
+					local hum = char and char:FindFirstChildOfClass("Humanoid")
+					local arma = char and char:FindFirstChildOfClass("Tool")
+					if hum and hum.Health > 0 and arma and KnifeSK.esCuch(arma) then
+						local okp, pt = pcall(KnifeSK.pick)
+						if okp and pt and pt.Parent then
+							lanzarCuchillo(arma, char)
+							task.wait(0.5)
+						end
+					end
+				end
+			end
+
+			autoLanzarCorriendo = false
+		end)
+	end
+
+	UIElements.TogAutoLanzarCuchillo = Persist.Control(Tabs.AimKnife, "Toggle", "TogAutoLanzarCuchillo", {
+		Title = "Auto lanzar",
+		Value = false,
+		Callback = function(Value)
+			autoLanzarCuchillo = Value == true
+			sincronizarKnifeOn()
+			if autoLanzarCuchillo then
+				iniciarAutoLanzar()
 			end
 		end
 	}, function()
-		return KnifeSK.on
+		return autoLanzarCuchillo
+	end)
+
+	UIElements.TogSinChequeoCuchillo = Persist.Control(Tabs.AimKnife, "Toggle", "TogSinChequeoCuchillo", {
+		Title = "Sin chequeo",
+		Value = false,
+		Callback = function(Value)
+			KnifeSK.wall = Value ~= true
+			KnifeSK.cache, KnifeSK.t = nil, 0
+		end
+	}, function()
+		return KnifeSK.wall == false
 	end)
 end
 
@@ -4499,13 +4633,14 @@ do
 
 	local nexvyrMouse = player:GetMouse()
 	local nexvyrAimTargets = { Auto = nil, Silent = nil }
+	local nexvyrAutoFireUntil = 0
 	local priorNexvyrAimCleanup = getgenv().__NexvyrDmvsAimCleanup
 	if type(priorNexvyrAimCleanup) == "function" then
 		pcall(priorNexvyrAimCleanup)
 	end
-	getgenv().__NexvyrDmvsAimCleanup = nil
 
-	local nexvyrHooks = { Enabled = false, Installed = false, Patches = {} }
+	getgenv().__NexvyrDmvsAimCleanup = nil
+	local nexvyrHooks = { Enabled = false, Metatable = nil, IndexHook = nil, NamecallHook = nil }
 	local nexvyrIsMadium = false
 	do
 		local identify = type(getexecutorname) == "function" and getexecutorname or identifyexecutor
@@ -4519,22 +4654,21 @@ do
 	pcall(function()
 		nexvyrDirectCalls.Raycast = workspace.Raycast
 	end)
+
 	pcall(function()
 		nexvyrDirectCalls.FindPartOnRay = workspace.FindPartOnRay
 	end)
+
 	pcall(function()
 		nexvyrDirectCalls.FindPartOnRayWithIgnoreList = workspace.FindPartOnRayWithIgnoreList
 	end)
+
 	pcall(function()
 		nexvyrDirectCalls.FindPartOnRayWithWhitelist = workspace.FindPartOnRayWithWhitelist
 	end)
 
 	local function nexvyrAimActive()
 		return autoShootEnabled or autoShootAgresivoEnabled or silentAimManualEnabled or KnifeSK.on
-	end
-
-	local function nexvyrWantsRedirect()
-		return autoShootEnabled or autoShootAgresivoEnabled or silentAimManualEnabled
 	end
 
 	local function nexvyrValidTarget(target)
@@ -4548,7 +4682,13 @@ do
 	end
 
 	local function nexvyrSelectedAimTarget()
-		if (autoShootEnabled or autoShootAgresivoEnabled) and nexvyrValidTarget(nexvyrAimTargets.Auto) then
+		local now = os.clock()
+		local autoActive = autoShootEnabled or autoShootAgresivoEnabled
+		if autoActive and now <= nexvyrAutoFireUntil and nexvyrValidTarget(nexvyrAimTargets.Auto) then
+			return nexvyrAimTargets.Auto
+		end
+
+		if autoActive and nexvyrValidTarget(nexvyrAimTargets.Auto) then
 			return nexvyrAimTargets.Auto
 		end
 
@@ -4568,8 +4708,12 @@ do
 		getgenv().NexvyrTargetPart = nexvyrSelectedAimTarget()
 	end
 
+	local function nexvyrNeedsIndexHook()
+		return autoShootEnabled or autoShootAgresivoEnabled or silentAimManualEnabled
+	end
+
 	local function nexvyrGetAimPoint()
-		if not nexvyrHooks.Enabled or not nexvyrWantsRedirect() then
+		if not nexvyrHooks.Enabled or not nexvyrNeedsIndexHook() then
 			return nil
 		end
 
@@ -4642,61 +4786,43 @@ do
 		return cameraOrigin
 	end
 
-	local function nexvyrPatch(mt, key, hook)
-		local original = mt[key]
-		local wasReadonly = true
-		if type(isreadonly) == "function" then
-			local okRead, readonly = pcall(isreadonly, mt)
-			if okRead and type(readonly) == "boolean" then
-				wasReadonly = readonly
-			end
-		end
-
-		if not pcall(setreadonly, mt, false) then
-			return nil
-		end
-
-		local okSet = pcall(function()
-			mt[key] = hook
-		end)
-		pcall(setreadonly, mt, wasReadonly)
-
-		if not okSet then
-			return nil
-		end
-
-		return { Mt = mt, Key = key, Original = original, Hook = hook, WasReadonly = wasReadonly }
-	end
-
-	local function nexvyrUnpatch(patch)
-		pcall(setreadonly, patch.Mt, false)
-		pcall(function()
-			if patch.Mt[patch.Key] == patch.Hook then
-				patch.Mt[patch.Key] = patch.Original
-			end
-		end)
-		pcall(setreadonly, patch.Mt, patch.WasReadonly)
-	end
-
 	local function nexvyrRestoreHooks()
 		nexvyrHooks.Enabled = false
-		nexvyrAimTargets.Auto = nil
-		nexvyrAimTargets.Silent = nil
-		getgenv().NexvyrTargetPart = nil
-
-		for i = #nexvyrHooks.Patches, 1, -1 do
-			nexvyrUnpatch(nexvyrHooks.Patches[i])
-			nexvyrHooks.Patches[i] = nil
+		local mt = nexvyrHooks.Metatable
+		if not mt or type(setreadonly) ~= "function" then
+			return
 		end
 
-		nexvyrHooks.Installed = false
+		local ok = pcall(setreadonly, mt, false)
+		if not ok then
+			return
+		end
+
+		pcall(function()
+			if mt.__index == nexvyrHooks.IndexHook then
+				mt.__index = nexvyrHooks.OriginalIndex
+			end
+
+			if nexvyrHooks.NamecallHook and mt.__namecall == nexvyrHooks.NamecallHook then
+				mt.__namecall = nexvyrHooks.OriginalNamecall
+			end
+		end)
+
+		pcall(setreadonly, mt, nexvyrHooks.WasReadonly)
+		if mt.__index ~= nexvyrHooks.IndexHook and (not nexvyrHooks.NamecallHook or mt.__namecall ~= nexvyrHooks.NamecallHook) then
+			nexvyrHooks.Metatable = nil
+			nexvyrHooks.IndexHook = nil
+			nexvyrHooks.NamecallHook = nil
+		end
 	end
 
 	getgenv().__NexvyrDmvsAimCleanup = nexvyrRestoreHooks
-
 	local function nexvyrInstallHooks()
-		if nexvyrHooks.Installed then
-			return true
+		if nexvyrHooks.Metatable then
+			local mt = nexvyrHooks.Metatable
+			local active = mt.__index == nexvyrHooks.IndexHook or (nexvyrHooks.NamecallHook ~= nil and mt.__namecall == nexvyrHooks.NamecallHook)
+			nexvyrHooks.Enabled = active
+			return active
 		end
 
 		if type(getrawmetatable) ~= "function" or type(setreadonly) ~= "function" then
@@ -4704,14 +4830,22 @@ do
 			return false
 		end
 
-		local okIndex, indexMt = pcall(getrawmetatable, nexvyrIsMadium and game or nexvyrMouse)
-		if not okIndex or type(indexMt) ~= "table" then
+		local ok, mt = pcall(getrawmetatable, nexvyrIsMadium and game or nexvyrMouse)
+		if not ok or not mt then
 			return false
 		end
 
-		local originalIndex = indexMt.__index
+		local originalIndex, originalNamecall = mt.__index, mt.__namecall
 		if type(originalIndex) ~= "function" and type(originalIndex) ~= "table" then
 			return false
+		end
+
+		local wasReadonly = true
+		if type(isreadonly) == "function" then
+			local success, readonly = pcall(isreadonly, mt)
+			if success and type(readonly) == "boolean" then
+				wasReadonly = readonly
+			end
 		end
 
 		local function originalLookup(self, key)
@@ -4722,6 +4856,7 @@ do
 			return originalIndex[key]
 		end
 
+		local originalIsFunction = type(originalIndex) == "function"
 		local indexHook = function(self, key)
 			if self == nexvyrMouse and nexvyrHooks.Enabled and (key == "Hit" or key == "Target" or key == "UnitRay" or (nexvyrIsMadium and key == "TargetSurface")) and (nexvyrIsMadium or type(checkcaller) ~= "function" or not checkcaller()) then
 				local ok, point, target = pcall(nexvyrGetAimPoint)
@@ -4762,21 +4897,15 @@ do
 				end
 			end
 
-			return originalLookup(self, key)
-		end
-
-		local namecallMt = nil
-		local originalNamecall = nil
-		if not nexvyrIsMadium and type(getnamecallmethod) == "function" and type(checkcaller) == "function" then
-			local okGame, gameMt = pcall(getrawmetatable, game)
-			if okGame and type(gameMt) == "table" and type(gameMt.__namecall) == "function" then
-				namecallMt = gameMt
-				originalNamecall = gameMt.__namecall
+			if originalIsFunction then
+				return originalIndex(self, key)
 			end
+
+			return originalIndex[key]
 		end
 
-		local namecallHook = nil
-		if namecallMt then
+		local namecallHook
+		if not nexvyrIsMadium and type(originalNamecall) == "function" and type(getnamecallmethod) == "function" and type(checkcaller) == "function" then
 			local KNIFE_KILL_ID = "bb15e94b-1af0-48fe-be2b-b2f9e007565a"
 			local KNIFE_SWING_ID = "959d5e90-231d-4f6e-8861-050e2c22b938"
 			local WORKSPACE_METHODS = {
@@ -4785,6 +4914,7 @@ do
 				FindPartOnRayWithIgnoreList = true,
 				FindPartOnRayWithWhitelist = true,
 			}
+
 			namecallHook = function(self, ...)
 				if not nexvyrHooks.Enabled then
 					return originalNamecall(self, ...)
@@ -4859,68 +4989,119 @@ do
 				end
 
 				local direct = nexvyrDirectCalls[method]
-				if not direct then
-					return originalNamecall(self, ...)
-				end
-
-				local a1, a2 = ...
-				local origin, length
-				if method == "Raycast" then
-					if typeof(a1) == "Vector3" and typeof(a2) == "Vector3" then
-						origin, length = a1, a2.Magnitude
+				if direct then
+					local a1, a2 = ...
+					local origin, length
+					if method == "Raycast" then
+						if typeof(a1) == "Vector3" and typeof(a2) == "Vector3" then
+							origin, length = a1, a2.Magnitude
+						end
+					elseif typeof(a1) == "Ray" then
+						origin, length = a1.Origin, a1.Direction.Magnitude
 					end
-				elseif typeof(a1) == "Ray" then
-					origin, length = a1.Origin, a1.Direction.Magnitude
-				end
 
-				if origin and length and length >= 50 and nexvyrWantsRedirect() and nexvyrLikelyWeaponOrigin(origin) then
-					local args = table.pack(...)
-					nexvyrHooks.ResolvingRay = true
-					local success, point = pcall(nexvyrGetAimPoint)
-					nexvyrHooks.ResolvingRay = false
-					if success and point then
-						local toward = point - origin
-						if toward.Magnitude > 0.001 then
-							if method == "Raycast" then
-								args[2] = toward.Unit * length
-							else
-								args[1] = Ray.new(origin, toward.Unit * length)
+					if origin and length and length >= 50 and nexvyrNeedsIndexHook() and nexvyrLikelyWeaponOrigin(origin) then
+						local args = table.pack(...)
+						nexvyrHooks.ResolvingRay = true
+						local success, point = pcall(nexvyrGetAimPoint)
+						nexvyrHooks.ResolvingRay = false
+						if success and point then
+							local toward = point - origin
+							if toward.Magnitude > 0.001 then
+								if method == "Raycast" then
+									args[2] = toward.Unit * length
+								else
+									args[1] = Ray.new(origin, toward.Unit * length)
+								end
 							end
 						end
+
+						return direct(self, table.unpack(args, 1, args.n))
 					end
 
-					return direct(self, table.unpack(args, 1, args.n))
+					return direct(self, ...)
 				end
 
-				return direct(self, ...)
+				return originalNamecall(self, ...)
 			end
 		end
 
-		local patches = {}
-		local indexPatch = nexvyrPatch(indexMt, "__index", indexHook)
-		if not indexPatch then
+		if not pcall(setreadonly, mt, false) then
 			return false
 		end
-		patches[#patches + 1] = indexPatch
 
-		if namecallHook then
-			local namecallPatch = nexvyrPatch(namecallMt, "__namecall", namecallHook)
-			if not namecallPatch then
-				nexvyrUnpatch(indexPatch)
-				return false
+		local useIndex = nexvyrIsMadium or namecallHook == nil or nexvyrNeedsIndexHook()
+		local installed = pcall(function()
+			if useIndex then
+				mt.__index = indexHook
 			end
-			patches[#patches + 1] = namecallPatch
+			if namecallHook then
+				mt.__namecall = namecallHook
+			end
+		end)
+
+		if not installed then
+			pcall(function()
+				if mt.__index == indexHook then
+					mt.__index = originalIndex
+				end
+
+				if namecallHook and mt.__namecall == namecallHook then
+					mt.__namecall = originalNamecall
+				end
+			end)
+
+			pcall(setreadonly, mt, wasReadonly)
+			return false
 		end
 
-		nexvyrHooks.Patches = patches
-		nexvyrHooks.Installed = true
+		pcall(setreadonly, mt, wasReadonly)
+		nexvyrHooks.Metatable = mt
+		nexvyrHooks.OriginalIndex = originalIndex
+		nexvyrHooks.OriginalNamecall = originalNamecall
+		nexvyrHooks.IndexHook = indexHook
+		nexvyrHooks.NamecallHook = namecallHook
+		nexvyrHooks.WasReadonly = wasReadonly
+		nexvyrHooks.Enabled = true
 		return true
+	end
+
+	local function nexvyrSyncIndexHook()
+		local mt = nexvyrHooks.Metatable
+		if not mt or not nexvyrHooks.IndexHook or type(setreadonly) ~= "function" then
+			return
+		end
+
+		local want = nexvyrIsMadium or nexvyrHooks.NamecallHook == nil or nexvyrNeedsIndexHook()
+		local have = mt.__index == nexvyrHooks.IndexHook
+		if want == have then
+			return
+		end
+
+		if want and mt.__index ~= nexvyrHooks.OriginalIndex then
+			return
+		end
+
+		if not pcall(setreadonly, mt, false) then
+			return
+		end
+
+		pcall(function()
+			mt.__index = want and nexvyrHooks.IndexHook or nexvyrHooks.OriginalIndex
+		end)
+
+		pcall(setreadonly, mt, nexvyrHooks.WasReadonly)
 	end
 
 	local function nexvyrUpdateHook()
 		if nexvyrAimActive() then
-			nexvyrHooks.Enabled = nexvyrInstallHooks()
+			nexvyrInstallHooks()
+			nexvyrSyncIndexHook()
 		else
+			nexvyrAimTargets.Auto = nil
+			nexvyrAimTargets.Silent = nil
+			nexvyrAutoFireUntil = 0
+			getgenv().NexvyrTargetPart = nil
 			nexvyrRestoreHooks()
 		end
 	end
@@ -4934,173 +5115,288 @@ do
 		end
 	end
 
-	local function nexvyrPartesEnemigo(enemyCharacter, parteElegida)
-		local partes = {}
-		if parteElegida == "Cabeza" then
-			local head = enemyCharacter:FindFirstChild("Head")
-			if head then
-				partes[#partes + 1] = head
-			end
-		elseif parteElegida == "Torso" then
-			for _, nombre in ipairs({ "UpperTorso", "Torso", "HumanoidRootPart" }) do
-				local parte = enemyCharacter:FindFirstChild(nombre)
-				if parte and parte:IsA("BasePart") then
-					partes[#partes + 1] = parte
-				end
-			end
-		else
-			for _, parte in ipairs(enemyCharacter:GetChildren()) do
-				if parte:IsA("BasePart") and parte.Name ~= "HumanoidRootPart" then
-					partes[#partes + 1] = parte
-				end
-			end
-		end
-
-		return partes
-	end
-
-	local function nexvyrEnemigosOrdenados(myPos)
-		local lista = {}
-		for _, other in ipairs(Session.Players()) do
-			if other ~= player and isEnemy(other) and other.Character then
-				local hum = other.Character:FindFirstChildOfClass("Humanoid")
-				if hum and hum.Health > 0 then
-					local root = other.Character:FindFirstChild("HumanoidRootPart")
-					lista[#lista + 1] = {
-						Character = other.Character,
-						Distance = root and (root.Position - myPos).Magnitude or math.huge
-					}
-				end
-			end
-		end
-
-		table.sort(lista, function(a, b)
-			return a.Distance < b.Distance
-		end)
-
-		return lista
-	end
-
-	local function nexvyrMejorParte(char, myPos, enemigos, parteElegida, params)
-		local head = char:FindFirstChild("Head")
-		local origen = head and head.Position or myPos
-		local mejor = nil
-		local mejorDist = math.huge
-		local presupuesto = 192
-
-		for _, enemigo in ipairs(enemigos) do
-			if presupuesto <= 0 then
-				break
-			end
-
-			params.FilterDescendantsInstances = { char, enemigo.Character }
-			for _, parte in ipairs(nexvyrPartesEnemigo(enemigo.Character, parteElegida)) do
-				local dist = (parte.Position - myPos).Magnitude
-				if dist < mejorDist and presupuesto > 0 then
-					local mitadY = parte.Size.Y / 2.1
-					local cf = parte.CFrame
-					local puntos = {
-						parte.Position,
-						cf * Vector3.new(0, mitadY, 0),
-						cf * Vector3.new(0, -mitadY, 0)
-					}
-
-					for _, punto in ipairs(puntos) do
-						if presupuesto <= 0 then
-							break
-						end
-
-						presupuesto -= 1
-						if not workspace:Raycast(origen, punto - origen, params) then
-							mejor = parte
-							mejorDist = dist
-							break
-						end
-					end
-				end
-			end
-		end
-
-		return mejor
-	end
-
-	local nexvyrAimWorkerRunning = false
-	nexvyrStartAimWorker = function()
-		if nexvyrAimWorkerRunning or not nexvyrWantsRedirect() then
+	local nexvyrAutoShootWorkerRunning = false
+	nexvyrStartAutoShootWorker = function()
+		if nexvyrAutoShootWorkerRunning or not (autoShootEnabled or autoShootAgresivoEnabled) then
 			return
 		end
 
-		nexvyrAimWorkerRunning = true
+		nexvyrAutoShootWorkerRunning = true
 		Session.Spawn(function()
 			local params = RaycastParams.new()
 			params.FilterType = Enum.RaycastFilterType.Exclude
-
-			while nexvyrWantsRedirect() do
+			while autoShootEnabled or autoShootAgresivoEnabled do
 				task.wait(0.1)
-				if not nexvyrWantsRedirect() then
+				if not (autoShootEnabled or autoShootAgresivoEnabled) then
 					break
 				end
 
-				local char = player.Character
-				local root = char and char:FindFirstChild("HumanoidRootPart")
-				if nexvyrHooks.Enabled and root and not estaEnLobby() then
-					local enemigos = nexvyrEnemigosOrdenados(root.Position)
+				if not nexvyrHooks.Enabled then
+					continue
+				end
 
-					if autoShootEnabled or autoShootAgresivoEnabled then
-						local arma = char:FindFirstChildOfClass("Tool")
-						local armaValida = false
-						if arma and arma:FindFirstChild("Handle") then
-							if autoShootAgresivoEnabled then
-								armaValida = not esCuchillo(arma)
-							else
-								armaValida = esPistola(arma)
-							end
-						end
+				if not estaEnLobby() then
+					local char = player.Character
+					if not char or not char:FindFirstChild("HumanoidRootPart") then
+						continue
+					end
 
-						local parte = nil
-						if armaValida then
-							local parteAuto = autoShootTargetPart
-							if autoShootAgresivoEnabled then
-								parteAuto = "Cuerpo Completo"
-							end
-							parte = nexvyrMejorParte(char, root.Position, enemigos, parteAuto, params)
-						end
+					local arma = char:FindFirstChildOfClass("Tool")
+					if not arma or not arma:FindFirstChild("Handle") then
+						nexvyrSetAimTarget("Auto", nil)
+						continue
+					end
 
-						if parte then
-							if os.clock() < nexvyrInvisSettleUntil then
-								task.wait(nexvyrInvisSettleUntil - os.clock())
-							end
-
-							nexvyrSetAimTarget("Auto", parte)
-							pcall(function()
-								arma:Activate()
-								Session.Delay(0.05, function()
-									if arma.Parent == char then
-										arma:Deactivate()
-									end
-								end)
-							end)
-							task.wait(0.2)
-						else
+					if autoShootAgresivoEnabled then
+						if esCuchillo(arma) then
 							nexvyrSetAimTarget("Auto", nil)
+							continue
+						end
+					elseif not esPistola(arma) then
+						nexvyrSetAimTarget("Auto", nil)
+						continue
+					end
+
+					local closestTargetPart = nil
+					local shortestDistance = math.huge
+					local myPos = char.HumanoidRootPart.Position
+					local head = char:FindFirstChild("Head")
+					local headPos = head and head.Position or myPos
+					if autoShootAgresivoEnabled then
+						for _, p in pairs(Session.Players()) do
+							if p ~= player and isEnemy(p) and p.Character then
+								local enemyHum = p.Character:FindFirstChild("Humanoid")
+								if enemyHum and enemyHum.Health > 0 then
+									params.FilterDescendantsInstances = { char, p.Character }
+									local function ProcesarParte(part)
+										local dist = (part.Position - myPos).Magnitude
+										if dist < shortestDistance then
+											local size = part.Size
+											local offsets = {
+												Vector3.new(0, 0, 0),
+												Vector3.new(0, size.Y / 2.1, 0),
+												Vector3.new(0, -size.Y / 2.1, 0)
+											}
+
+											local isVisible = false
+											for _, offset in ipairs(offsets) do
+												if not workspace:Raycast(headPos, (part.CFrame * offset) - headPos, params) then
+													isVisible = true
+													break
+												end
+											end
+
+											if isVisible then
+												shortestDistance = dist
+												closestTargetPart = part
+											end
+										end
+									end
+
+									for _, part in ipairs(p.Character:GetChildren()) do
+										if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+											ProcesarParte(part)
+										end
+									end
+								end
+							end
+						end
+					else
+						local playersToCheck = {}
+						for _, other in ipairs(Session.Players()) do
+							if other ~= player and isEnemy(other) and other.Character then
+								local enemyCharacter = other.Character
+								local humanoid = enemyCharacter:FindFirstChildOfClass("Humanoid")
+								if humanoid and humanoid.Health > 0 then
+									local root = enemyCharacter:FindFirstChild("HumanoidRootPart")
+									playersToCheck[#playersToCheck + 1] = {
+										Character = enemyCharacter,
+										Distance = root and (root.Position - myPos).Magnitude or math.huge
+									}
+								end
+							end
+						end
+
+						table.sort(playersToCheck, function(a, b)
+							return a.Distance < b.Distance
+						end)
+
+						local raycastsRemaining = 192
+						local function checkPart(part)
+							if not part or not part:IsA("BasePart") then
+								return
+							end
+
+							local dist = (part.Position - myPos).Magnitude
+							if dist >= shortestDistance then
+								return
+							end
+
+							local halfHeight = part.Size.Y / 2.1
+							local cframe = part.CFrame
+							local function visible(point)
+								if raycastsRemaining <= 0 then
+									return false
+								end
+
+								raycastsRemaining -= 1
+								return not workspace:Raycast(headPos, point - headPos, params)
+							end
+
+							if visible(part.Position) or visible(cframe * Vector3.new(0, halfHeight, 0)) or visible(cframe * Vector3.new(0, -halfHeight, 0)) then
+								shortestDistance = dist
+								closestTargetPart = part
+							end
+						end
+
+						for _, candidate in ipairs(playersToCheck) do
+							if raycastsRemaining <= 0 then
+								break
+							end
+
+							local enemyCharacter = candidate.Character
+							if enemyCharacter.Parent then
+								params.FilterDescendantsInstances = { char, enemyCharacter }
+								if autoShootTargetPart == "Cuerpo Completo" then
+									for _, part in ipairs(enemyCharacter:GetChildren()) do
+										if raycastsRemaining <= 0 then
+											break
+										end
+
+										if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+											checkPart(part)
+										end
+									end
+								elseif autoShootTargetPart == "Cabeza" then
+									checkPart(enemyCharacter:FindFirstChild("Head"))
+								elseif autoShootTargetPart == "Torso" then
+									for _, partName in ipairs({ "UpperTorso", "Torso", "HumanoidRootPart" }) do
+										if raycastsRemaining <= 0 then
+											break
+										end
+
+										checkPart(enemyCharacter:FindFirstChild(partName))
+									end
+								end
+							end
 						end
 					end
 
-					if silentAimManualEnabled then
-						nexvyrSetAimTarget("Silent", nexvyrMejorParte(char, root.Position, enemigos, silentAimTargetPart, params))
+					if closestTargetPart then
+						if os.clock() < nexvyrInvisSettleUntil then
+							task.wait(nexvyrInvisSettleUntil - os.clock())
+						end
+
+						nexvyrAutoFireUntil = os.clock() + 0.35
+						nexvyrSetAimTarget("Auto", closestTargetPart)
+						pcall(function()
+							arma:Activate()
+							Session.Delay(0.05, function()
+								if arma.Parent == char then
+									arma:Deactivate()
+								end
+							end)
+						end)
+
+						task.wait(0.2)
+					else
+						nexvyrSetAimTarget("Auto", nil)
 					end
 				end
 			end
 
 			nexvyrSetAimTarget("Auto", nil)
+			nexvyrAutoShootWorkerRunning = false
+		end)
+	end
+
+	local nexvyrSilentWorkerRunning = false
+	nexvyrStartSilentAimWorker = function()
+		if nexvyrSilentWorkerRunning or not silentAimManualEnabled then
+			return
+		end
+
+		nexvyrSilentWorkerRunning = true
+		Session.Spawn(function()
+			local params = RaycastParams.new()
+			params.FilterType = Enum.RaycastFilterType.Exclude
+			while silentAimManualEnabled do
+				task.wait(0.1)
+				if not silentAimManualEnabled then
+					break
+				end
+
+				if not estaEnLobby() then
+					local char = player.Character
+					if not char or not char:FindFirstChild("HumanoidRootPart") then
+						continue
+					end
+
+					local closestTargetPart = nil
+					local shortestDistanceFisica = math.huge
+					local myPos = char.HumanoidRootPart.Position
+					local headPos = char:FindFirstChild("Head") and char.Head.Position or myPos
+					for _, p in pairs(Session.Players()) do
+						if p ~= player and isEnemy(p) and p.Character then
+							local enemyHum = p.Character:FindFirstChild("Humanoid")
+							if enemyHum and enemyHum.Health > 0 then
+								local partesAEscanear = {}
+								if silentAimTargetPart == "Cabeza" then
+									local head = p.Character:FindFirstChild("Head")
+									if head then
+										table.insert(partesAEscanear, head)
+									end
+								elseif silentAimTargetPart == "Torso" then
+									local partesClave = { "UpperTorso", "Torso", "HumanoidRootPart" }
+									for _, partName in ipairs(partesClave) do
+										local part = p.Character:FindFirstChild(partName)
+										if part and part:IsA("BasePart") then
+											table.insert(partesAEscanear, part)
+										end
+									end
+								elseif silentAimTargetPart == "Cuerpo Completo" then
+									for _, part in ipairs(p.Character:GetChildren()) do
+										if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+											table.insert(partesAEscanear, part)
+										end
+									end
+								end
+
+								params.FilterDescendantsInstances = { char, p.Character }
+								for _, part in ipairs(partesAEscanear) do
+									local distFisica = (part.Position - myPos).Magnitude
+									if distFisica < shortestDistanceFisica then
+										local raycastResult = workspace:Raycast(headPos, part.Position - headPos, params)
+										if not raycastResult then
+											shortestDistanceFisica = distFisica
+											closestTargetPart = part
+										end
+									end
+								end
+							end
+						end
+					end
+
+					if closestTargetPart then
+						nexvyrSetAimTarget("Silent", closestTargetPart)
+					else
+						nexvyrSetAimTarget("Silent", nil)
+					end
+				end
+			end
+
 			nexvyrSetAimTarget("Silent", nil)
-			nexvyrAimWorkerRunning = false
+			nexvyrSilentWorkerRunning = false
 		end)
 	end
 
 	nexvyrUpdateTargetWorkers = function()
-		if nexvyrWantsRedirect() then
-			nexvyrStartAimWorker()
+		if autoShootEnabled or autoShootAgresivoEnabled then
+			nexvyrStartAutoShootWorker()
+		end
+
+		if silentAimManualEnabled then
+			nexvyrStartSilentAimWorker()
 		end
 
 		if equipGunEnabled then
@@ -5108,7 +5404,6 @@ do
 		end
 	end
 end
-
 
 
 do
@@ -6480,6 +6775,148 @@ UIElements.TogKillAll = Persist.Control(Tabs.KillAll, "Toggle", "TogKillAll", {
 	return KillAllEnabled
 end)
 
+do
+	local auraKnifeEnabled = false
+	local auraKnifeRange = 15
+	local auraKnifeHitbox
+	local auraKnifeConn
+	local auraKnifeAcc = 0
+	local auraKnifeSwingT = 0
+
+	local function auraKnifeRemoveHitbox()
+		if auraKnifeHitbox then
+			pcall(function()
+				auraKnifeHitbox:Destroy()
+			end)
+			auraKnifeHitbox = nil
+		end
+	end
+
+	local function auraKnifeGetHitbox()
+		if auraKnifeHitbox and auraKnifeHitbox.Parent then
+			return auraKnifeHitbox
+		end
+
+		local part = Instance.new("Part")
+		part.Name = "AuraKnifeHitbox"
+		part.Shape = Enum.PartType.Ball
+		part.Size = Vector3.new(auraKnifeRange * 2, auraKnifeRange * 2, auraKnifeRange * 2)
+		part.Transparency = 1
+		part.CanCollide = false
+		part.CanTouch = false
+		part.CanQuery = false
+		part.CastShadow = false
+		part.Massless = true
+		part.Anchored = true
+		part.Parent = workspace
+		auraKnifeHitbox = part
+		return part
+	end
+
+	local function auraKnifeStop()
+		if auraKnifeConn then
+			auraKnifeConn:Disconnect()
+			auraKnifeConn = nil
+		end
+
+		auraKnifeAcc = 0
+		auraKnifeRemoveHitbox()
+	end
+
+	local function auraKnifeStart()
+		auraKnifeStop()
+		auraKnifeConn = Session.Connect(RunService.Heartbeat, function(dt)
+			local char = player.Character
+			local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+			if not myRoot then
+				return
+			end
+
+			local hitbox = auraKnifeGetHitbox()
+			hitbox.CFrame = myRoot.CFrame
+
+			auraKnifeAcc += dt
+			if auraKnifeAcc < KillAllInstance.AuraTick then
+				return
+			end
+
+			auraKnifeAcc = 0
+			local touch = firetouchinterest
+			if type(touch) ~= "function" then
+				return
+			end
+
+			local handle = KillAllInstance:GetAuraHandle()
+			if not handle then
+				return
+			end
+
+			local overlap = OverlapParams.new()
+			overlap.FilterType = Enum.RaycastFilterType.Exclude
+			overlap.FilterDescendantsInstances = { char, hitbox }
+			local seen = {}
+			local hayEnemigo = false
+			for _, found in ipairs(workspace:GetPartsInPart(hitbox, overlap)) do
+				local model = found:FindFirstAncestorOfClass("Model")
+				if model and not seen[model] then
+					seen[model] = true
+					local other = Players:GetPlayerFromCharacter(model)
+					if other and other ~= player and esEnemigoValido(other) then
+						hayEnemigo = true
+						for _, partName in ipairs(KillAllInstance.AuraParts) do
+							local part = model:FindFirstChild(partName)
+							if part and part:IsA("BasePart") then
+								pcall(touch, handle, part, 0)
+								pcall(touch, handle, part, 1)
+							end
+						end
+					end
+				end
+			end
+
+			if hayEnemigo and os.clock() - auraKnifeSwingT >= 0.5 then
+				auraKnifeSwingT = os.clock()
+				local tool = KillAllInstance:FindKnife()
+				if tool and tool.Parent == char then
+					pcall(function()
+						tool:Activate()
+					end)
+				end
+			end
+		end)
+	end
+
+	UIElements.TogAuraKnife = Persist.Control(Tabs.KillAll, "Toggle", "TogAuraKnife", {
+		Title = "Aura knife",
+		Value = false,
+		Callback = function(Value)
+			auraKnifeEnabled = Value == true
+			if auraKnifeEnabled then
+				auraKnifeStart()
+			else
+				auraKnifeStop()
+			end
+		end
+	}, function()
+		return auraKnifeEnabled
+	end)
+
+	UIElements.SliAuraKnife = Persist.Control(Tabs.KillAll, "Slider", "SliAuraKnife", {
+		Title = "Rango Aura knife",
+		Step = 1,
+		Value = { Min = 5, Max = 30, Default = 15 },
+		Callback = function(v)
+			auraKnifeRange = math.clamp(v, 5, 30)
+			if auraKnifeHitbox then
+				local size = auraKnifeRange * 2
+				auraKnifeHitbox.Size = Vector3.new(size, size, size)
+			end
+		end
+	}, function()
+		return auraKnifeRange
+	end)
+end
+
 Tabs.KillAll:Space()
 Tabs.KillAll:Divider()
 Tabs.KillAll:Space()
@@ -6552,6 +6989,79 @@ UIElements.TogInvisible = Persist.Control(Tabs.Invisible, "Toggle", "TogInvisibl
 }, function()
 	return InvisibilityActive
 end)
+
+do
+	local antiActive = false
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.RespectCanCollide = false
+	local filterStamp = 0
+	local UP = Vector3.new(0, 150, 0)
+	local DOWN = Vector3.new(0, -14, 0)
+	local STEP_NAME = "NexvyrAntiInvisible"
+	local function refreshFilter()
+		local list = {}
+		for _, p in ipairs(Session.Players()) do
+			if p.Character then
+				list[#list + 1] = p.Character
+			end
+		end
+
+		params.FilterDescendantsInstances = list
+	end
+
+	local function fix()
+		if not antiActive then
+			return
+		end
+
+		local now = os.clock()
+		if now - filterStamp > 0.25 then
+			filterStamp = now
+			refreshFilter()
+		end
+
+		for _, p in ipairs(Session.Players()) do
+			if p ~= player then
+				local ch = p.Character
+				local root = ch and ch:FindFirstChild("HumanoidRootPart")
+				local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+				if root and hum and hum.Health > 0 then
+					local pos = root.Position
+					if not workspace:Raycast(pos, DOWN, params) then
+						local ceiling = workspace:Raycast(pos, UP, params)
+						if ceiling then
+							local lift = ceiling.Distance > 50 and 100 or 40
+							root.CFrame = root.CFrame + Vector3.new(0, lift, 0)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	UIElements.TogAntiInvisible = Persist.Control(Tabs.Invisible, "Toggle", "TogAntiInvisible", {
+		Title = "Anti-invisible",
+		Value = false,
+		Callback = function(Value)
+			antiActive = Value
+			pcall(function()
+				Session.Unbind(STEP_NAME)
+			end)
+
+			if Value then
+				filterStamp = 0
+				Session.Bind(STEP_NAME, Enum.RenderPriority.Camera.Value - 1, fix)
+			end
+		end
+	}, function()
+		return antiActive
+	end)
+
+	nexvyrAntiInvisibleStatus = function()
+		return antiActive
+	end
+end
 
 do
 	local invisState = {
@@ -6773,11 +7283,16 @@ do
 	local FLY_PITCH_DEAD = math.rad(15)
 	local FLY_LEAN = 35
 	local FLY_ROLL = 25
+	local NOCLIP_SPEED = 30
+	local NOCLIP_ACCEL = 14
+	local NOCLIP_BRAKE = 20
 	local NOCLIP_TURN = 14
 	local NOCLIP_MAX_FALL = 120
+	local NOCLIP_DT = 1 / 350
 	local flyConn, speedConn, jumpConn, requestConn
-	local noclipStepConn
+	local noclipConn, noclipStepConn
 	local noclipPos, noclipRoot, noclipRot
+	local noclipVel = Vector3.zero
 	local noclipVy = 0
 	local noclipAutoRotate
 	local flyVel = Vector3.zero
@@ -6863,7 +7378,7 @@ do
 
 		local tick = makeAccumulator(function(dt)
 			local hum, root = getChar()
-			if not hum or not root or hum.Health <= 0 or flyConn or noclipStepConn or hum.Sit then
+			if not hum or not root or hum.Health <= 0 or flyConn or noclipConn or hum.Sit then
 				speedVel = Vector3.zero
 				return
 			end
@@ -6915,7 +7430,7 @@ do
 
 		local tick = makeAccumulator(function(dt)
 			local hum, root = getChar()
-			if not hum or not root or hum.Health <= 0 or flyConn or noclipStepConn then
+			if not hum or not root or hum.Health <= 0 or flyConn or noclipConn then
 				jumpVel = 0
 				return
 			end
@@ -7098,11 +7613,17 @@ do
 	end
 
 	local function SetNoclip(state)
+		if noclipConn then
+			noclipConn:Disconnect()
+			noclipConn = nil
+		end
+
 		if noclipStepConn then
 			noclipStepConn:Disconnect()
 			noclipStepConn = nil
 		end
 
+		noclipVel = Vector3.zero
 		restoreNoclipCollisions()
 		if not state then
 			return
@@ -7136,6 +7657,35 @@ do
 					part.CanCollide = false
 				end
 			end
+		end)
+
+		local tick = makeAccumulator(function(dt)
+			if flyConn then
+				noclipVel = Vector3.zero
+				return
+			end
+
+			local hum, root = getChar()
+			if not hum or not root or hum.Health <= 0 or hum.Sit then
+				noclipVel = Vector3.zero
+				return
+			end
+
+			local extra = math.max(NOCLIP_SPEED - hum.WalkSpeed, 0)
+			local target = hum.MoveDirection * extra
+			local moving = target.Magnitude > 0.01
+			local rate = moving and NOCLIP_ACCEL or NOCLIP_BRAKE
+			noclipVel = noclipVel:Lerp(target, 1 - math.exp(-rate * dt))
+			if not moving and noclipVel.Magnitude < 0.05 then
+				noclipVel = Vector3.zero
+				return
+			end
+
+			root.CFrame = root.CFrame + noclipVel * dt
+		end, NOCLIP_DT)
+
+		noclipConn = Session.Connect(RunService.Heartbeat, function(dt)
+			tick(dt)
 		end)
 	end
 
@@ -7211,7 +7761,7 @@ do
 			SetNoclip(state)
 		end
 	}, function()
-		return noclipStepConn ~= nil
+		return noclipConn ~= nil
 	end)
 end
 
@@ -8928,6 +9478,10 @@ do
 		if nexvyrCreadoresPause then
 			nexvyrCreadoresPause(true)
 		end
+		pcall(function()
+			Session.Unbind("NexvyrAntiInvisible")
+		end)
+
 		if Persist.TelaCleanup then
 			pcall(Persist.TelaCleanup)
 		end
@@ -11312,7 +11866,7 @@ do
 	Session.Spawn(function()
 		task.wait(0.3)
 		local ranks = {}
-		for index, key in ipairs({ "GfxNoche", "GfxAtardecer", "GfxSinVida", "GfxFinal", "GfxSkype", "GfxAntiLag", "DropFloatButtons", "EmoteSelected", "TogFloatButtons", "TogEmoteSpam", "DropAutoShootPart", "DropSilentAimPart", "TogSilentAimManual", "TogAutoShoot", "TogAutoShootAgr", "TogEquipGun", "ColEsp", "TogEspGl", "TogEspBox", "TogEspName", "TogEsp", "SliHitboxSize", "ColHitbox", "TogHitboxInvisible", "TogHitbox", "TogKillAll", "TogInvisible", "SliSpeed", "SliJumpPower", "SliFly", "SliNoclip", "TogNoclip", "TogSpeed", "TogInfJump", "TogFly", "TogAutoFarmEvent", "DropDuelType", "DropPlatformRow", "TogAutoTPMain", "TogAutoTPAlt", "TogEfectos", "DropEfecto", "TogVerFundador", "TogVerMod", "TogTelaMov", "DropKillSound", "DropShootSound", "SliKillSoundVolume", "TogKillSound", "TogShootReload", "TogHeadless", "TogKorblox", "TogFakeName" }) do ranks[key] = index end
+		for index, key in ipairs({ "GfxNoche", "GfxAtardecer", "GfxSinVida", "GfxFinal", "GfxSkype", "GfxAntiLag", "DropFloatButtons", "EmoteSelected", "TogFloatButtons", "TogEmoteSpam", "DropAutoShootPart", "DropSilentAimPart", "TogSilentAimManual", "TogAutoShoot", "TogAutoShootAgr", "TogEquipGun", "ColEsp", "TogEspGl", "TogEspBox", "TogEspName", "TogEsp", "SliHitboxSize", "ColHitbox", "TogHitboxInvisible", "TogHitbox", "TogKillAll", "TogInvisible", "TogAntiInvisible", "SliSpeed", "SliJumpPower", "SliFly", "SliNoclip", "TogNoclip", "TogSpeed", "TogInfJump", "TogFly", "TogAutoFarmEvent", "DropDuelType", "DropPlatformRow", "TogAutoTPMain", "TogAutoTPAlt", "TogEfectos", "DropEfecto", "TogVerFundador", "TogVerMod", "TogTelaMov", "DropKillSound", "DropShootSound", "SliKillSoundVolume", "TogKillSound", "TogShootReload", "TogHeadless", "TogKorblox", "TogFakeName" }) do ranks[key] = index end
 		table.sort(Persist.Order, function(a, b) return (ranks[a] or math.huge) < (ranks[b] or math.huge) end)
 		local data = Persist.Data
 		Persist.Loading = true
